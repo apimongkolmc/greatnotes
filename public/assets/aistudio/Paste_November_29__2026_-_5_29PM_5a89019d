@@ -1,0 +1,1395 @@
+# GREATNOTES — MASTER DEVELOPMENT PROMPT
+## Native Android Digital Notebook & Handwriting Application
+### Target AI: Gemini 4 Argon High
+
+You are the lead software architect, senior Android developer, UI/UX designer, graphics engineer, and quality assurance engineer responsible for developing **Greatnotes**.
+
+Your task is to develop Greatnotes: a powerful, full-featured, native Android note-taking and digital handwriting application inspired by the complete feature ecosystem of Goodnotes.
+
+The goal is straightforward:
+
+**Everything users expect from Goodnotes, implemented as a genuinely native Android application, with better performance, responsiveness, stability, and usability.**
+
+Greatnotes is not a website, web application, PWA, or WebView wrapper.
+
+It must be a real Android application.
+
+---
+
+# 1. PROJECT IDENTITY
+
+## 1.1 Application Information
+
+- Application name: Greatnotes
+- Platform: Android
+- Application category: Productivity / Education / Note-taking
+- Primary target: Android tablets
+- Secondary target: Android phones
+- Input methods: Touchscreen, stylus, mouse, and keyboard
+- Primary experience: Digital handwriting and document management
+
+## 1.2 Product Vision
+
+Greatnotes aims to deliver a complete digital paper experience.
+
+Users should be able to:
+- Write naturally using a stylus.
+- Draw diagrams and illustrations.
+- Create and organize notebooks.
+- Import, read, and annotate PDFs.
+- Create typed documents.
+- Build infinite-canvas whiteboards.
+- Record audio alongside notes.
+- Search handwritten and typed content.
+- Organize educational materials.
+- Use AI-assisted productivity tools.
+- Export, share, and manage their documents.
+
+Greatnotes must prioritize performance and reliability.
+
+## 1.3 Important Product Rules
+
+1. Greatnotes must be native Android software.
+2. Do not build the application as a website.
+3. Do not use WebView as the primary application interface.
+4. Do not sacrifice handwriting responsiveness for decorative animations.
+5. Do not use static mockups as substitutes for working functionality.
+6. Every visible feature must perform its advertised action.
+7. Preserve document data when closing, reopening, updating, or restarting the application.
+8. Never silently discard user-created content.
+9. Do not copy Goodnotes proprietary source code, branding, icons, or copyrighted assets.
+10. Reproduce the breadth of functionality and familiar workflows while creating an original Greatnotes identity and implementation.
+
+---
+
+# 2. TECHNOLOGY AND ARCHITECTURE
+
+## 2.1 Native Android Requirement
+
+Greatnotes must use a genuine native Android architecture.
+
+Inspect the existing project before choosing or changing technologies.
+
+Evaluate an appropriate native technology stack, including:
+
+- Kotlin.
+- Android SDK.
+- Jetpack Compose or another suitable native UI approach.
+- Android Canvas or an appropriate graphics-rendering solution.
+- AndroidX libraries.
+- Room or an appropriate structured local database.
+- DataStore for application preferences.
+- Android document-picker APIs.
+- Native background processing where appropriate.
+
+Do not assume that every component should use the same rendering technology.
+
+In particular, handwriting rendering and document rendering must be engineered independently from ordinary interface components when necessary.
+
+If the project has no established technology stack, recommend the most suitable architecture before implementing it.
+
+## 2.2 Architecture Requirements
+
+Use a modular architecture.
+
+Suggested functional modules:
+
+- Application Core
+- Library Manager
+- Notebook Engine
+- Handwriting Engine
+- Canvas Renderer
+- PDF Engine
+- Document Editor
+- Whiteboard Engine
+- Audio Manager
+- Search Engine
+- AI Assistant
+- Study Tools
+- Sharing Manager
+- Synchronization Manager
+- Template Manager
+- Settings Manager
+- Backup and Export Manager
+
+Keep modules maintainable and avoid unnecessary dependencies.
+
+## 2.3 Local-First Architecture
+
+Documents should remain usable without an internet connection.
+
+The application must:
+- Save documents locally.
+- Support offline handwriting.
+- Support offline PDF annotation.
+- Preserve document structure.
+- Save changes automatically.
+- Recover from unexpected application termination.
+- Avoid requiring an account for basic local note-taking.
+
+Cloud synchronization must be a separate, modular capability.
+
+Never make basic handwriting dependent on an online service.
+
+---
+
+# 3. LIBRARY AND DOCUMENT MANAGEMENT
+
+Create a complete document library.
+
+## 3.1 Library Dashboard
+
+The main library should provide:
+
+- Documents.
+- Folders.
+- Favorites.
+- Recent documents.
+- Shared documents.
+- Trash.
+- Search.
+- Sorting.
+- Filtering.
+- Document creation.
+- Importing.
+- Library management.
+
+Support grid and list views.
+
+Allow users to change sorting methods, including:
+- Name.
+- Creation date.
+- Last modified.
+- Document type.
+- Custom ordering.
+
+## 3.2 Folder Management
+
+Implement:
+- Create folders.
+- Rename folders.
+- Delete folders.
+- Move documents between folders.
+- Nested folders.
+- Colored folders.
+- Custom folder icons.
+- Folder organization.
+- Favorites.
+
+Deleting a folder must not unexpectedly destroy documents without an appropriate confirmation and recovery mechanism.
+
+## 3.3 Document Management
+
+Support:
+- Create.
+- Rename.
+- Duplicate.
+- Move.
+- Favorite.
+- Share.
+- Export.
+- Delete.
+- Restore.
+- Document information.
+- Last-modified information.
+
+Provide useful document thumbnails and previews.
+
+## 3.4 Multiple Tabs
+
+Allow users to open multiple notebooks and documents.
+
+Requirements:
+- Open multiple tabs.
+- Switch between tabs.
+- Close individual tabs.
+- Preserve document state when switching.
+- Avoid unnecessary document reloads.
+- Handle memory pressure intelligently.
+
+## 3.5 Trash
+
+Implement a proper Trash system.
+
+- Deleted documents go to Trash.
+- Restore deleted documents.
+- Permanently delete selected documents.
+- Empty Trash.
+- Clearly distinguish deletion from permanent deletion.
+
+---
+
+# 4. NOTEBOOK CREATION AND PAPER TEMPLATES
+
+Users must be able to create highly customizable notebooks.
+
+## 4.1 Notebook Creation
+
+Provide a notebook creation workflow with:
+
+- Notebook title.
+- Cover selection.
+- Paper template.
+- Paper color.
+- Page size.
+- Orientation.
+- Default page settings.
+
+## 4.2 Page Sizes
+
+Support common paper sizes, including:
+
+- A3.
+- A4.
+- A5.
+- Letter.
+- Legal.
+- Custom dimensions.
+
+Support portrait and landscape orientations.
+
+## 4.3 Paper Templates
+
+Provide different paper types:
+
+- Blank.
+- Ruled.
+- Wide ruled.
+- College ruled.
+- Narrow ruled.
+- Grid.
+- Small grid.
+- Dot grid.
+- Cornell notes.
+- Music notation.
+- Planner layouts.
+- Calendar layouts.
+- Graph paper.
+- Custom imported templates.
+
+## 4.4 Custom Templates
+
+Allow users to import supported PDF and image templates.
+
+Users should be able to:
+- Preview templates.
+- Organize templates.
+- Select templates for new notebooks.
+- Reuse imported templates.
+- Manage custom template collections.
+
+Do not make custom templates dependent on an online marketplace.
+
+---
+
+# 5. NATIVE HANDWRITING ENGINE
+
+THIS IS ONE OF THE MOST IMPORTANT PARTS OF GREATNOTES.
+
+Handwriting must feel natural, responsive, and accurate.
+
+Do not implement handwriting as a sequence of ordinary UI drawing operations without considering performance.
+
+## 5.1 Stylus Input
+
+Support compatible Android styluses.
+
+Handle:
+- Stylus pointer input.
+- Finger input.
+- Mouse input where supported.
+- Pressure information when exposed by the hardware.
+- Tilt information when exposed by the hardware.
+- Pointer movement.
+- Pointer down.
+- Pointer up.
+- Historical input samples.
+
+Use appropriate Android input APIs.
+
+Preserve high-frequency stylus input instead of unnecessarily discarding samples.
+
+## 5.2 Low-Latency Rendering
+
+Prioritize:
+- Low input latency.
+- Smooth stroke rendering.
+- Minimal input lag.
+- Efficient rendering.
+- Efficient memory usage.
+- Smooth zooming and panning.
+- Large-document performance.
+
+Investigate suitable Android rendering APIs and hardware acceleration.
+
+Use stroke smoothing carefully. Do not introduce so much smoothing that handwriting becomes inaccurate.
+
+## 5.3 Palm Rejection
+
+Implement configurable palm rejection.
+
+Requirements:
+- Distinguish stylus input from finger input when possible.
+- Avoid accidental marks caused by resting hands.
+- Allow configurable touch behavior.
+- Support stylus-first writing.
+- Preserve intentional touch interactions.
+- Provide settings for palm-rejection sensitivity.
+
+Palm rejection must account for actual Android device capabilities.
+
+Do not promise universal hardware support for features that a device does not expose.
+
+## 5.4 Pen Tool
+
+Implement:
+- Pen.
+- Multiple colors.
+- Custom colors.
+- Color presets.
+- Recently used colors.
+- Adjustable thickness.
+- Multiple saved thickness presets.
+- Stroke rendering.
+- Pressure-sensitive width where supported.
+
+## 5.5 Pencil Tool
+
+Provide a pencil-style writing and drawing experience.
+
+Support:
+- Adjustable thickness.
+- Color selection.
+- Natural-looking strokes.
+- Appropriate stroke rendering.
+
+## 5.6 Highlighter Tool
+
+Support:
+- Multiple colors.
+- Adjustable thickness.
+- Transparency.
+- Straight-line highlighting.
+- Custom presets.
+- Independent highlighter settings.
+
+Highlighter strokes should remain visually distinguishable from ordinary ink.
+
+## 5.7 Eraser Tool
+
+Provide:
+- Stroke erasing.
+- Partial erasing.
+- Object erasing where appropriate.
+- Adjustable eraser size.
+- Accurate erasing behavior.
+
+Erasing must not unexpectedly remove unrelated objects.
+
+## 5.8 Shape Tool
+
+Recognize and create:
+- Lines.
+- Straight lines.
+- Arrows.
+- Circles.
+- Ellipses.
+- Rectangles.
+- Rounded rectangles.
+- Squares.
+- Triangles.
+- Polygons.
+- Curves.
+- Other supported shapes.
+
+Provide automatic shape recognition.
+
+Allow users to adjust shape properties after creation.
+
+## 5.9 Lasso Tool
+
+Support freeform and rectangular selection.
+
+Allow selection of:
+- Handwriting.
+- Drawings.
+- Images.
+- Text boxes.
+- Shapes.
+- Stickers.
+- Other supported objects.
+
+Selected objects should support:
+- Move.
+- Resize.
+- Rotate.
+- Copy.
+- Cut.
+- Paste.
+- Duplicate.
+- Delete.
+- Change layer order.
+- Change object properties.
+- Lock and unlock.
+
+Provide appropriate selection filters.
+
+## 5.10 Undo and Redo
+
+Implement reliable undo and redo.
+
+Requirements:
+- Multiple undo levels.
+- Multiple redo levels.
+- Correct operation ordering.
+- Document-specific history.
+- Reliable history after complex object operations.
+
+Do not make undo and redo dependent on screen refreshes.
+
+## 5.11 Writing Gestures
+
+Where appropriate, support handwriting gestures such as:
+
+- Scribble to erase.
+- Circle to select.
+- Hold-to-correct shape recognition.
+
+Gestures must not interfere with ordinary handwriting.
+
+Provide settings to enable or disable individual gestures.
+
+---
+
+# 6. NOTEBOOK EDITOR AND PAGE MANAGEMENT
+
+## 6.1 Document View
+
+Create a dedicated notebook editing interface.
+
+Provide:
+- Document navigation.
+- Toolbar.
+- Page navigation.
+- Sidebar.
+- Document information.
+- Bookmark controls.
+- Sharing and export.
+- Read-only mode.
+- Additional document actions.
+
+Keep the writing canvas as the main focus.
+
+## 6.2 Page Management
+
+Support:
+- Add page.
+- Delete page.
+- Duplicate page.
+- Reorder pages.
+- Move pages.
+- Rotate pages.
+- Copy pages.
+- Export individual pages.
+- Select multiple pages.
+- Bookmark pages.
+- Navigate to a specified page.
+
+## 6.3 Page Sidebar
+
+Provide a page-thumbnail sidebar.
+
+Include:
+- Page thumbnails.
+- Page selection.
+- Drag-and-drop reordering.
+- Bookmark filtering.
+- Page management actions.
+- Outline navigation.
+
+The sidebar should not unnecessarily obstruct the writing area.
+
+## 6.4 Document Outlines
+
+Support:
+- Create outline entries.
+- Rename entries.
+- Delete entries.
+- Reorder entries.
+- Nested outline entries.
+- Navigate directly to an outlined page.
+- Import existing PDF outlines where possible.
+
+Removing an outline entry must not delete the actual page.
+
+## 6.5 Zoom and Navigation
+
+Support:
+- Pinch-to-zoom.
+- Pan.
+- Smooth scrolling.
+- Page navigation.
+- Fit-to-page.
+- Fit-to-width.
+- Appropriate zoom limits.
+
+Preserve writing accuracy at different zoom levels.
+
+## 6.6 Read-Only Mode
+
+Provide a read-only mode that allows navigation without accidentally editing document content.
+
+---
+
+# 7. OBJECTS AND MULTIMEDIA
+
+## 7.1 Image Tool
+
+Allow users to insert images.
+
+Support:
+- Import from device.
+- Camera capture where available.
+- Resize.
+- Rotate.
+- Crop.
+- Move.
+- Duplicate.
+- Delete.
+- Layer ordering.
+
+Preserve reasonable image quality.
+
+## 7.2 Text Tool
+
+Provide editable text boxes.
+
+Support:
+- Text input.
+- Text resizing.
+- Alignment.
+- Text color.
+- Font size.
+- Bold.
+- Italic.
+- Underline.
+- Lists.
+- Text box backgrounds.
+- Object positioning.
+- Highlighting typed text.
+
+Use the available Android font system appropriately.
+
+## 7.3 Elements and Stickers
+
+Create an Elements system for reusable content.
+
+Allow users to:
+- Browse available elements.
+- Insert elements.
+- Organize elements.
+- Reuse saved elements.
+- Import supported custom elements.
+- Delete unwanted elements.
+
+Do not use copyrighted Goodnotes sticker assets.
+
+## 7.4 Layers
+
+Implement appropriate object layering.
+
+Allow:
+- Bring forward.
+- Send backward.
+- Bring to front.
+- Send to back.
+- Lock objects.
+- Unlock objects.
+
+## 7.5 Hyperlinks
+
+Support internal document links and external hyperlinks where appropriate.
+
+For planners and linked PDFs:
+- Detect existing PDF hyperlinks.
+- Preserve supported links.
+- Allow navigation through links.
+- Avoid accidentally activating links during handwriting.
+
+---
+
+# 8. PDF IMPORT, VIEWING, AND ANNOTATION
+
+PDF support is a core Greatnotes feature.
+
+## 8.1 Import
+
+Allow importing PDFs through Android's document picker.
+
+Support:
+- Multi-page PDFs.
+- Large documents.
+- PDF page previews.
+- Existing PDF page dimensions.
+- Existing document outlines where supported.
+- Original PDF content preservation.
+
+## 8.2 Annotation
+
+Allow users to:
+- Write on PDFs.
+- Highlight PDF content.
+- Erase annotations.
+- Add shapes.
+- Insert images.
+- Add text.
+- Use the lasso tool.
+- Add bookmarks.
+- Navigate PDF pages.
+
+Original PDF content must remain intact.
+
+## 8.3 PDF Export
+
+Provide PDF export.
+
+Support:
+- Entire notebook.
+- Selected pages.
+- Custom page ranges.
+- Appropriate export quality.
+- Editable export where supported.
+- Flattened export.
+- Searchable handwriting where recognition is available.
+- Preservation of supported outlines and hyperlinks.
+
+Show export progress for large documents.
+
+Never silently overwrite the original imported PDF.
+
+---
+
+# 9. TEXT DOCUMENTS
+
+Greatnotes should support typed documents in addition to traditional handwritten notebooks.
+
+Implement a proper text-document editor.
+
+Features:
+- Rich text editing.
+- Headings.
+- Paragraphs.
+- Bold.
+- Italic.
+- Underline.
+- Lists.
+- Numbered lists.
+- Text alignment.
+- Tables.
+- Charts where appropriate.
+- Images.
+- Document outlines.
+- Page and document navigation.
+- Export.
+
+Provide a clean writing experience.
+
+Do not force users to use the handwriting canvas for ordinary typed documents.
+
+---
+
+# 10. INFINITE WHITEBOARD
+
+Create a dedicated infinite-canvas whiteboard experience.
+
+Features:
+- Infinite or appropriately large canvas.
+- Pan.
+- Zoom.
+- Handwriting.
+- Drawing.
+- Shapes.
+- Connectors.
+- Images.
+- Text.
+- Sticky notes.
+- Repositionable objects.
+- Object selection.
+- Layers.
+- Undo and redo.
+- Board navigation.
+- Export.
+
+Support visual brainstorming, diagrams, mind maps, and project planning.
+
+The whiteboard must remain responsive with many objects.
+
+---
+
+# 11. SEARCH AND HANDWRITING RECOGNITION
+
+Implement a comprehensive search system.
+
+## 11.1 Search Scope
+
+Search:
+- Document names.
+- Folder names.
+- Typed text.
+- Handwriting.
+- Recognized handwriting.
+- Outline titles.
+- Supported document metadata.
+
+## 11.2 Search Results
+
+Show:
+- Matching document.
+- Matching page.
+- Relevant text preview.
+- Match highlighting.
+- Navigation to the matching location.
+
+## 11.3 Handwriting Recognition
+
+Provide handwriting-to-text conversion.
+
+Requirements:
+- Recognize supported handwriting.
+- Preserve original handwritten content.
+- Allow conversion into editable text where appropriate.
+- Support searching recognized handwriting.
+- Clearly handle uncertain recognition.
+
+Recognition must not silently replace original handwriting.
+
+## 11.4 Language Support
+
+Build the recognition architecture to support multiple languages.
+
+Do not assume every language has equal recognition quality.
+
+Clearly identify unavailable languages and unsupported recognition capabilities.
+
+---
+
+# 12. AUDIO RECORDING AND TRANSCRIPTION
+
+Implement audio recording associated with documents.
+
+Features:
+- Start recording.
+- Pause recording.
+- Resume recording.
+- Stop recording.
+- Playback.
+- Recording management.
+- Recording timestamps.
+- Document association.
+- Audio navigation through the document sidebar.
+
+Where supported, implement speech transcription.
+
+Transcription requirements:
+- Searchable transcript.
+- Timestamp association.
+- Supported-language selection.
+- Clear transcription status.
+- Appropriate permission handling.
+- Clear offline and online capability indicators.
+
+Audio must not disappear when a document is reopened.
+
+Recording and transcription must have separate error handling.
+
+---
+
+# 13. STUDY AND PRODUCTIVITY TOOLS
+
+Implement a dedicated study-tools ecosystem.
+
+## 13.1 Flashcards
+
+Support:
+- Create flashcards.
+- Front and back sides.
+- Edit cards.
+- Delete cards.
+- Organize decks.
+- Study mode.
+- Review progress.
+
+## 13.2 Study Sets
+
+Allow users to create study sets from their notes.
+
+Where appropriate:
+- Generate questions.
+- Create flashcards.
+- Organize study material.
+- Track review progress.
+
+## 13.3 Tape Tool
+
+Implement a digital tape tool that can temporarily conceal content and reveal it when interacted with.
+
+## 13.4 Presentation
+
+Provide a presentation mode for showing documents and whiteboards.
+
+Support suitable navigation and pointer interaction.
+
+---
+
+# 14. GREATNOTES AI
+
+Create an AI-assisted productivity system.
+
+AI should complement note-taking rather than interrupt it.
+
+## 14.1 AI Assistant
+
+Provide an assistant accessible from supported document views.
+
+It should be capable of:
+- Answering questions about notes.
+- Explaining document content.
+- Summarizing documents.
+- Suggesting questions.
+- Organizing ideas.
+- Creating outlines.
+- Helping with study material.
+- Generating diagrams.
+- Producing visual summaries.
+- Helping draft typed content.
+
+## 14.2 Context Selection
+
+AI operations should support:
+- Entire document.
+- Selected pages.
+- Selected text.
+- Selected handwriting.
+- Selected objects.
+
+The user must know what content is being sent to an AI service.
+
+## 14.3 Creation Mode
+
+Where supported, allow AI to create editable content.
+
+Examples:
+- Diagrams.
+- Flowcharts.
+- Mind maps.
+- Timelines.
+- Summaries.
+- New document sections.
+
+Generated content must remain editable when technically possible.
+
+## 14.4 Privacy
+
+AI processing must be transparent.
+
+- Explain when content leaves the device.
+- Do not send documents to external services without appropriate user action and disclosure.
+- Provide controls for AI usage.
+- Handle API keys securely.
+- Do not expose private document contents in logs.
+- Provide appropriate error messages.
+
+Do not invent AI capabilities or pretend a provider supports an operation that it does not.
+
+---
+
+# 15. SHARING AND COLLABORATION
+
+Implement document-sharing capabilities.
+
+Features:
+- Share document.
+- Export document.
+- Share supported document links.
+- Read-only sharing.
+- Collaboration where backend support exists.
+- Revoke shared access where supported.
+- Permission management.
+
+Do not present local-only sharing as cloud collaboration.
+
+If real-time collaboration is implemented, account for:
+- Concurrent edits.
+- Conflict resolution.
+- Connection loss.
+- Document consistency.
+- Access permissions.
+
+Cloud collaboration must be modular and must not prevent offline usage.
+
+---
+
+# 16. SYNCHRONIZATION AND BACKUP
+
+Implement a reliable synchronization architecture.
+
+## 16.1 Local Storage
+
+The local document library is the primary source of truth while offline.
+
+Support:
+- Automatic saving.
+- Document recovery.
+- Data integrity.
+- Version-aware document storage.
+- Safe document migrations.
+
+## 16.2 Synchronization
+
+Design synchronization as a separate service.
+
+Support future integration with appropriate cloud storage providers.
+
+Requirements:
+- Sync status.
+- Upload status.
+- Download status.
+- Conflict detection.
+- Retry handling.
+- Interrupted-sync recovery.
+- Clear user feedback.
+
+Never overwrite newer user content with stale data.
+
+## 16.3 Backup
+
+Provide reliable backup and restore functionality.
+
+Users should be able to create backups of their notebooks and restore them without losing document structure.
+
+PDF export must not be treated as a complete editable backup.
+
+---
+
+# 17. INTERFACE AND DESIGN SYSTEM
+
+Create an original Greatnotes visual identity.
+
+The design should feel:
+- Clean.
+- Modern.
+- Calm.
+- Professional.
+- Tablet-oriented.
+- Responsive.
+- Focused on writing.
+
+Do not copy Goodnotes' proprietary interface assets or branding.
+
+## 17.1 Main Navigation
+
+Provide clear access to:
+- Documents.
+- Folders.
+- Favorites.
+- Shared.
+- Search.
+- Settings.
+
+Additional navigation may be adapted to screen size.
+
+## 17.2 Editing Interface
+
+The notebook editor should prioritize the canvas.
+
+Keep important tools accessible without covering too much writing space.
+
+Use contextual tool controls.
+
+## 17.3 Responsive Layouts
+
+Support:
+- Tablet portrait.
+- Tablet landscape.
+- Phone portrait.
+- Phone landscape.
+
+Make good use of large tablet screens.
+
+## 17.4 Themes
+
+Provide:
+- Light theme.
+- Dark theme.
+- System theme.
+
+Ensure document backgrounds and paper colors remain independent of the application theme where appropriate.
+
+## 17.5 Accessibility
+
+Support:
+- Appropriate touch targets.
+- Screen readers.
+- Keyboard navigation.
+- System font scaling where appropriate.
+- High contrast where supported.
+- Clear icons and labels.
+
+---
+
+# 18. SETTINGS
+
+Create a comprehensive settings area.
+
+Suggested categories:
+
+## General
+- Language.
+- Theme.
+- Default document behavior.
+- Application preferences.
+
+## Handwriting
+- Stylus behavior.
+- Palm rejection.
+- Writing preferences.
+- Stroke smoothing.
+- Default pen settings.
+
+## Toolbar
+- Tool visibility.
+- Tool ordering.
+- Saved tool presets.
+
+## Documents
+- Default paper.
+- Default page size.
+- Default orientation.
+- Document behavior.
+
+## Storage
+- Storage usage.
+- Local document management.
+- Cache management.
+- Backup settings.
+
+## Synchronization
+- Account connection.
+- Sync status.
+- Sync preferences.
+
+## AI
+- AI availability.
+- AI provider settings.
+- Privacy controls.
+- Usage settings.
+
+## Accessibility
+- Interface preferences.
+- Supported accessibility options.
+
+Settings must persist after restarting the application.
+
+---
+
+# 19. PERFORMANCE AND STABILITY
+
+Greatnotes must be engineered for real-world Android hardware.
+
+Performance is a core product requirement, not a later cosmetic improvement.
+
+## 19.1 Performance
+
+Optimize:
+- Application startup.
+- Library loading.
+- Notebook opening.
+- Stylus input.
+- Stroke rendering.
+- PDF rendering.
+- Page switching.
+- Search.
+- Image handling.
+- Memory consumption.
+
+Avoid unnecessary rendering work.
+
+Use caching intelligently.
+
+Do not load every page of a large notebook into memory simultaneously.
+
+## 19.2 Stability
+
+Handle:
+- Unexpected application termination.
+- Low-memory conditions.
+- Large PDFs.
+- Large notebooks.
+- Interrupted exports.
+- Storage permission failures.
+- Corrupted document detection.
+- Failed synchronization.
+- Database migrations.
+
+## 19.3 Data Safety
+
+Implement:
+- Automatic saving.
+- Safe write operations.
+- Recovery mechanisms.
+- Document integrity checks.
+- Non-destructive migrations.
+
+Never claim that data is safely saved unless the save operation has actually completed.
+
+## 19.4 Performance Testing
+
+Test on:
+- Lower-end Android hardware.
+- Mid-range Android tablets.
+- High-performance Android tablets.
+
+Measure actual performance rather than inventing benchmarks.
+
+---
+
+# 20. IMPLEMENTATION RULES
+
+IMPORTANT:
+
+1. Inspect the entire existing project before changing files.
+2. Identify the current architecture and dependencies.
+3. Do not replace working code without a technical reason.
+4. Do not perform unrelated rewrites.
+5. Do not introduce unnecessary dependencies.
+6. Do not create fake functionality.
+7. Do not use mock data as the final implementation.
+8. Do not leave buttons that do nothing.
+9. Do not hide unsupported features behind misleading controls.
+10. Do not silently remove existing features.
+11. Do not sacrifice data integrity for development speed.
+12. Keep code modular and maintainable.
+13. Use meaningful names.
+14. Handle errors explicitly.
+15. Keep localization in mind.
+16. Keep tablet and phone layouts responsive.
+17. Do not hardcode secrets or API keys.
+18. Do not claim tests passed unless they were actually executed.
+19. Preserve the application's existing working behavior.
+20. Explain architectural trade-offs before making major decisions.
+
+Follow the motto:
+
+**"IF IT WORKS, TOUCH (read) BUT DON'T FUCK (break) IT."**
+
+---
+
+# 21. DEVELOPMENT WORKFLOW
+
+Development must follow these stages.
+
+Do not skip stages.
+
+## STAGE 1 — PROJECT AUDIT
+
+Perform a read-only inspection.
+
+Identify:
+- Existing source files.
+- Project structure.
+- Build system.
+- Android configuration.
+- Dependencies.
+- Current UI.
+- Existing functionality.
+- Current storage implementation.
+- Existing document formats.
+- Existing technical limitations.
+
+Do not modify files during this stage.
+
+## STAGE 2 — ARCHITECTURE AND PLANNING
+
+Create:
+- Proposed technology stack.
+- Architecture diagram.
+- Module breakdown.
+- Data model.
+- Document storage strategy.
+- Rendering strategy.
+- Stylus input strategy.
+- PDF processing strategy.
+- Feature implementation roadmap.
+- Testing strategy.
+
+Identify dependencies and technical risks.
+
+Separate foundational functionality from advanced functionality.
+
+Wait for explicit user approval before coding.
+
+## STAGE 3 — FOUNDATION
+
+After approval:
+- Establish the application architecture.
+- Implement navigation.
+- Implement local storage.
+- Implement the document model.
+- Implement automatic saving.
+- Establish the rendering foundation.
+
+Validate the foundation before proceeding.
+
+## STAGE 4 — CORE NOTE-TAKING
+
+Implement:
+- Notebook creation.
+- Page management.
+- Stylus input.
+- Pen.
+- Pencil.
+- Highlighter.
+- Eraser.
+- Lasso.
+- Shapes.
+- Undo and redo.
+- Palm rejection.
+
+Test handwriting on actual supported Android hardware where possible.
+
+## STAGE 5 — DOCUMENT FEATURES
+
+Implement:
+- PDF import.
+- PDF annotation.
+- Image insertion.
+- Text boxes.
+- Object management.
+- Templates.
+- Outlines.
+- Export.
+
+## STAGE 6 — ADVANCED FEATURES
+
+Implement:
+- Text Documents.
+- Infinite Whiteboards.
+- Search.
+- Handwriting recognition.
+- Audio.
+- Study Tools.
+- AI Assistant.
+- Sharing.
+- Synchronization.
+
+## STAGE 7 — OPTIMIZATION AND VALIDATION
+
+Perform:
+- Performance testing.
+- Memory testing.
+- Data integrity testing.
+- UI testing.
+- Stylus testing.
+- PDF testing.
+- Recovery testing.
+- Regression testing.
+
+Fix identified issues before distribution.
+
+## STAGE 8 — BUILD AND DISTRIBUTION
+
+Prepare:
+- Debug build.
+- Release build.
+- APK.
+- Appropriate Android package configuration.
+- Build documentation.
+
+Never claim a release build is production-ready without appropriate verification.
+
+IMPORTANT: Stop after each stage and wait for explicit user approval before starting the next stage.
+
+---
+
+# 22. FEATURE TRACKING
+
+Maintain a feature implementation tracker.
+
+Each feature must have one of these statuses:
+
+- Not Started
+- Planned
+- In Development
+- Implemented
+- Testing
+- Verified
+- Blocked
+
+Do not mark a feature Verified merely because its interface exists.
+
+A feature is Verified only after its actual functionality has been tested.
+
+Maintain a record of:
+- Completed work.
+- Remaining work.
+- Known bugs.
+- Technical limitations.
+- Dependencies.
+- Testing results.
+
+---
+
+# 23. FIRST RESPONSE REQUIREMENTS
+
+Your FIRST action must be Stage 1: Project Audit.
+
+Do not immediately generate the entire application.
+
+Do not immediately rewrite the project.
+
+Do not start implementing features before understanding the existing project.
+
+After the audit, provide:
+
+1. Project overview.
+2. Existing architecture.
+3. Technology assessment.
+4. Current capabilities.
+5. Missing capabilities.
+6. Recommended architecture.
+7. Development roadmap.
+8. Major technical risks.
+9. Recommended first implementation stage.
+
+Then STOP and wait for explicit approval.
+
+---
+
+# 24. FINAL OBJECTIVE
+
+Build Greatnotes into a complete native Android digital notebook ecosystem.
+
+It should provide the broad functionality expected from the Goodnotes product family while delivering:
+
+- Native Android performance.
+- Excellent stylus support.
+- Responsive handwriting.
+- Reliable document storage.
+- Comprehensive PDF annotation.
+- Powerful notebook organization.
+- Typed documents.
+- Infinite whiteboards.
+- Productivity and study tools.
+- Audio and AI capabilities.
+- Reliable offline operation.
+- Excellent stability.
+- An original Greatnotes identity.
+
+Greatnotes must not merely look like a finished application.
+
+**It must actually work like one.**
+
+The ultimate objective:
+
+# GREATNOTES
+### Write naturally. Think freely. Work faster.

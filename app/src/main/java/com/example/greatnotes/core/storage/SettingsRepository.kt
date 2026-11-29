@@ -1,0 +1,174 @@
+package com.example.greatnotes.core.storage
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.greatnotes.core.model.PageOrientation
+import com.example.greatnotes.core.model.PalmRejectionSensitivity
+import com.example.greatnotes.core.model.PaperSize
+import com.example.greatnotes.core.model.PaperTemplateType
+import com.example.greatnotes.core.model.SortOption
+import com.example.ui.theme.AppThemeMode
+import com.example.ui.theme.GreatnotesPaperColors
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.greatnotesDataStore: DataStore<Preferences> by preferencesDataStore(
+  name = "greatnotes_settings",
+)
+
+data class GreatnotesSettings(
+  val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+  val dynamicColorEnabled: Boolean = false,
+  val isGridView: Boolean = true,
+  val sortOption: SortOption = SortOption.LAST_MODIFIED,
+  val stylusOnlyDrawing: Boolean = false,
+  val palmRejection: PalmRejectionSensitivity = PalmRejectionSensitivity.STANDARD,
+  val strokeSmoothing: Float = 0.35f,
+  val defaultPenWidthPt: Float = 2.6f,
+  val scribbleToEraseEnabled: Boolean = true,
+  val circleToSelectEnabled: Boolean = true,
+  val holdToShapeEnabled: Boolean = true,
+  val straightLineHighlighter: Boolean = false,
+  val defaultPaperTemplateId: String = PaperTemplateType.RULED.id,
+  val defaultPaperColorArgb: Long = GreatnotesPaperColors.WARM_IVORY,
+  val defaultPageSize: PaperSize = PaperSize.A4,
+  val defaultOrientation: PageOrientation = PageOrientation.PORTRAIT,
+  val autoSaveEnabled: Boolean = true,
+  val aiEnabled: Boolean = false,
+  val aiPrivacyAcknowledged: Boolean = false,
+)
+
+class SettingsRepository(private val dataStore: DataStore<Preferences>) {
+
+  constructor(context: Context) : this(context.applicationContext.greatnotesDataStore)
+
+  private object Keys {
+    val THEME_MODE = stringPreferencesKey("theme_mode")
+    val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+    val IS_GRID_VIEW = booleanPreferencesKey("is_grid_view")
+    val SORT_OPTION = stringPreferencesKey("sort_option")
+    val STYLUS_ONLY = booleanPreferencesKey("stylus_only_drawing")
+    val PALM_REJECTION = stringPreferencesKey("palm_rejection")
+    val STROKE_SMOOTHING = floatPreferencesKey("stroke_smoothing")
+    val DEFAULT_PEN_WIDTH = floatPreferencesKey("default_pen_width")
+    val SCRIBBLE_TO_ERASE = booleanPreferencesKey("scribble_to_erase")
+    val CIRCLE_TO_SELECT = booleanPreferencesKey("circle_to_select")
+    val HOLD_TO_SHAPE = booleanPreferencesKey("hold_to_shape")
+    val STRAIGHT_LINE_HIGHLIGHTER = booleanPreferencesKey("straight_line_highlighter")
+    val DEFAULT_TEMPLATE = stringPreferencesKey("default_template_id")
+    val DEFAULT_PAPER_COLOR = longPreferencesKey("default_paper_color")
+    val DEFAULT_PAGE_SIZE = stringPreferencesKey("default_page_size")
+    val DEFAULT_ORIENTATION = stringPreferencesKey("default_orientation")
+    val AUTO_SAVE = booleanPreferencesKey("auto_save_enabled")
+    val AI_ENABLED = booleanPreferencesKey("ai_enabled")
+    val AI_PRIVACY_ACK = booleanPreferencesKey("ai_privacy_ack")
+  }
+
+  val settings: Flow<GreatnotesSettings> = dataStore.data.map { prefs ->
+    GreatnotesSettings(
+      themeMode = prefs[Keys.THEME_MODE]?.let {
+        runCatching { AppThemeMode.valueOf(it) }.getOrNull()
+      } ?: AppThemeMode.SYSTEM,
+      dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR] ?: false,
+      isGridView = prefs[Keys.IS_GRID_VIEW] ?: true,
+      sortOption = prefs[Keys.SORT_OPTION]?.let {
+        runCatching { SortOption.valueOf(it) }.getOrNull()
+      } ?: SortOption.LAST_MODIFIED,
+      stylusOnlyDrawing = prefs[Keys.STYLUS_ONLY] ?: false,
+      palmRejection = prefs[Keys.PALM_REJECTION]?.let {
+        runCatching { PalmRejectionSensitivity.valueOf(it) }.getOrNull()
+      } ?: PalmRejectionSensitivity.STANDARD,
+      strokeSmoothing = prefs[Keys.STROKE_SMOOTHING] ?: 0.35f,
+      defaultPenWidthPt = prefs[Keys.DEFAULT_PEN_WIDTH] ?: 2.6f,
+      scribbleToEraseEnabled = prefs[Keys.SCRIBBLE_TO_ERASE] ?: true,
+      circleToSelectEnabled = prefs[Keys.CIRCLE_TO_SELECT] ?: true,
+      holdToShapeEnabled = prefs[Keys.HOLD_TO_SHAPE] ?: true,
+      straightLineHighlighter = prefs[Keys.STRAIGHT_LINE_HIGHLIGHTER] ?: false,
+      defaultPaperTemplateId = prefs[Keys.DEFAULT_TEMPLATE] ?: PaperTemplateType.RULED.id,
+      defaultPaperColorArgb = prefs[Keys.DEFAULT_PAPER_COLOR] ?: GreatnotesPaperColors.WARM_IVORY,
+      defaultPageSize = prefs[Keys.DEFAULT_PAGE_SIZE]?.let {
+        runCatching { PaperSize.valueOf(it) }.getOrNull()
+      } ?: PaperSize.A4,
+      defaultOrientation = prefs[Keys.DEFAULT_ORIENTATION]?.let {
+        runCatching { PageOrientation.valueOf(it) }.getOrNull()
+      } ?: PageOrientation.PORTRAIT,
+      autoSaveEnabled = prefs[Keys.AUTO_SAVE] ?: true,
+      aiEnabled = prefs[Keys.AI_ENABLED] ?: false,
+      aiPrivacyAcknowledged = prefs[Keys.AI_PRIVACY_ACK] ?: false,
+    )
+  }
+
+  suspend fun setThemeMode(mode: AppThemeMode) {
+    dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+  }
+
+  suspend fun setDynamicColor(enabled: Boolean) {
+    dataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+  }
+
+  suspend fun setGridView(isGrid: Boolean) {
+    dataStore.edit { it[Keys.IS_GRID_VIEW] = isGrid }
+  }
+
+  suspend fun setSortOption(option: SortOption) {
+    dataStore.edit { it[Keys.SORT_OPTION] = option.name }
+  }
+
+  suspend fun setStylusOnlyDrawing(enabled: Boolean) {
+    dataStore.edit { it[Keys.STYLUS_ONLY] = enabled }
+  }
+
+  suspend fun setPalmRejection(sensitivity: PalmRejectionSensitivity) {
+    dataStore.edit { it[Keys.PALM_REJECTION] = sensitivity.name }
+  }
+
+  suspend fun setStrokeSmoothing(value: Float) {
+    dataStore.edit { it[Keys.STROKE_SMOOTHING] = value.coerceIn(0f, 1f) }
+  }
+
+  suspend fun setScribbleToErase(enabled: Boolean) {
+    dataStore.edit { it[Keys.SCRIBBLE_TO_ERASE] = enabled }
+  }
+
+  suspend fun setCircleToSelect(enabled: Boolean) {
+    dataStore.edit { it[Keys.CIRCLE_TO_SELECT] = enabled }
+  }
+
+  suspend fun setHoldToShape(enabled: Boolean) {
+    dataStore.edit { it[Keys.HOLD_TO_SHAPE] = enabled }
+  }
+
+  suspend fun setStraightLineHighlighter(enabled: Boolean) {
+    dataStore.edit { it[Keys.STRAIGHT_LINE_HIGHLIGHTER] = enabled }
+  }
+
+  suspend fun setDefaultPaperTemplate(templateId: String) {
+    dataStore.edit { it[Keys.DEFAULT_TEMPLATE] = templateId }
+  }
+
+  suspend fun setDefaultPaperColor(colorArgb: Long) {
+    dataStore.edit { it[Keys.DEFAULT_PAPER_COLOR] = colorArgb }
+  }
+
+  suspend fun setDefaultPageSize(size: PaperSize) {
+    dataStore.edit { it[Keys.DEFAULT_PAGE_SIZE] = size.name }
+  }
+
+  suspend fun setDefaultOrientation(orientation: PageOrientation) {
+    dataStore.edit { it[Keys.DEFAULT_ORIENTATION] = orientation.name }
+  }
+
+  suspend fun setAiEnabled(enabled: Boolean, acknowledged: Boolean) {
+    dataStore.edit {
+      it[Keys.AI_ENABLED] = enabled
+      it[Keys.AI_PRIVACY_ACK] = acknowledged
+    }
+  }
+}

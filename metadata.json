@@ -1,0 +1,6 @@
+{
+  "name": "Greatnotes",
+  "description": "Native Android digital notebook, handwriting, PDF annotation, and study studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

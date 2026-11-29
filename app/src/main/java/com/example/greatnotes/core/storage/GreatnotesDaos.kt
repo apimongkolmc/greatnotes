@@ -30,6 +30,9 @@ interface FolderDao {
   @Query("SELECT * FROM folders WHERE id = :folderId LIMIT 1")
   suspend fun getById(folderId: String): FolderEntity?
 
+  @Query("SELECT * FROM folders")
+  suspend fun getAllFolders(): List<FolderEntity>
+
   @Query("SELECT * FROM folders WHERE deletedAt IS NULL AND name LIKE '%' || :query || '%' ORDER BY name COLLATE NOCASE ASC")
   fun searchFolders(query: String): Flow<List<FolderEntity>>
 
@@ -90,6 +93,12 @@ interface DocumentDao {
   @Query("SELECT * FROM documents WHERE deletedAt IS NOT NULL")
   suspend fun getAllTrashed(): List<DocumentEntity>
 
+  @Query("SELECT * FROM documents")
+  suspend fun getAllDocuments(): List<DocumentEntity>
+
+  @Query("UPDATE documents SET isShared = :shared, updatedAt = :now WHERE id = :documentId")
+  suspend fun setShared(documentId: String, shared: Boolean, now: Long)
+
   @Query("SELECT * FROM documents WHERE folderId = :folderId AND deletedAt IS NULL")
   suspend fun getActiveInFolder(folderId: String): List<DocumentEntity>
 
@@ -135,6 +144,9 @@ interface PageDao {
   @Query("SELECT * FROM pages WHERE id = :pageId LIMIT 1")
   suspend fun getById(pageId: String): PageEntity?
 
+  @Query("SELECT * FROM pages ORDER BY documentId ASC, pageIndex ASC")
+  suspend fun getAllPages(): List<PageEntity>
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsert(page: PageEntity)
 
@@ -159,6 +171,9 @@ interface OutlineDao {
   @Query("SELECT * FROM outline_items WHERE documentId = :documentId ORDER BY sortOrder ASC")
   suspend fun getOutline(documentId: String): List<OutlineItemEntity>
 
+  @Query("SELECT * FROM outline_items ORDER BY sortOrder ASC")
+  suspend fun getAllOutlines(): List<OutlineItemEntity>
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsert(item: OutlineItemEntity)
 
@@ -179,6 +194,9 @@ interface TemplateDao {
 
   @Query("SELECT * FROM templates WHERE id = :templateId LIMIT 1")
   suspend fun getById(templateId: String): TemplateEntity?
+
+  @Query("SELECT * FROM templates WHERE isBuiltIn = 0")
+  suspend fun getAllCustomTemplates(): List<TemplateEntity>
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertAll(templates: List<TemplateEntity>)
@@ -261,6 +279,9 @@ interface AudioDao {
   @Query("SELECT * FROM audio_recordings WHERE id = :recordingId LIMIT 1")
   suspend fun getById(recordingId: String): AudioRecordingEntity?
 
+  @Query("SELECT * FROM audio_recordings")
+  suspend fun getAllRecordings(): List<AudioRecordingEntity>
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsert(recording: AudioRecordingEntity)
 
@@ -290,6 +311,12 @@ interface StudyDao {
 
   @Query("SELECT * FROM flashcards WHERE deckId = :deckId ORDER BY nextReviewAtMs ASC, createdAt ASC")
   suspend fun getCardsInDeck(deckId: String): List<FlashcardEntity>
+
+  @Query("SELECT * FROM study_decks")
+  suspend fun getAllDecks(): List<StudyDeckEntity>
+
+  @Query("SELECT * FROM flashcards")
+  suspend fun getAllCards(): List<FlashcardEntity>
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertDeck(deck: StudyDeckEntity)

@@ -424,6 +424,10 @@ class LibraryRepository(
     )
   }
 
+  suspend fun markDocumentShared(documentId: String) {
+    documentDao.setShared(documentId, true, System.currentTimeMillis())
+  }
+
   suspend fun moveDocumentToFolder(documentId: String, targetFolderId: String?) {
     val existing = documentDao.getById(documentId) ?: return
     documentDao.update(

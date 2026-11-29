@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -569,6 +570,7 @@ fun ExportDocumentDialog(
   totalPages: Int,
   isExporting: Boolean,
   onDismiss: () -> Unit,
+  onSharePdf: () -> Unit,
   onExportFullPdf: () -> Unit,
   onExportCurrentPagePdf: () -> Unit,
   onExportCurrentPagePng: () -> Unit,
@@ -576,19 +578,27 @@ fun ExportDocumentDialog(
   AlertDialog(
     onDismissRequest = onDismiss,
     shape = RoundedCornerShape(28.dp),
-    title = { Text("Export \"$documentTitle\"") },
+    title = { Text("Share & Export \"$documentTitle\"") },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-          text = "Export flattened PDF documents or crisp 2x PNG images with all handwriting, shapes, text boxes, and images preserved.",
+          text = "Share via Android or save flattened PDF documents and 2x PNG images with all handwriting, shapes, text boxes, and images preserved.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         ExportOptionCard(
+          icon = Icons.Rounded.Share,
+          title = "Share Document (PDF)",
+          subtitle = "Send all $totalPages page(s) using Android Share Sheet",
+          enabled = !isExporting,
+          tag = "share_full_pdf_btn",
+          onClick = onSharePdf,
+        )
+        ExportOptionCard(
           icon = Icons.Rounded.PictureAsPdf,
-          title = "Full Document (PDF)",
-          subtitle = "All $totalPages page(s) flattened into a shareable PDF",
+          title = "Save Full Document (PDF)",
+          subtitle = "All $totalPages page(s) saved to device storage",
           enabled = !isExporting,
           tag = "export_full_pdf_btn",
           onClick = onExportFullPdf,

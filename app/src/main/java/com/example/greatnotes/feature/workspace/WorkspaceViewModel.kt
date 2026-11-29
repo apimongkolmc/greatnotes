@@ -1,8 +1,10 @@
 package com.example.greatnotes.feature.workspace
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -821,6 +823,89 @@ class WorkspaceViewModel(
         )
       }
     }
+  }
+
+  fun shareDocumentAsPdf(context: Context) {
+    val doc = _uiState.value.activeDocument ?: return
+    val allPages = _uiState.value.pages
+    if (allPages.isEmpty()) return
+
+    viewModelScope.launch {
+      _uiState.update { it.copy(isExporting = true) }
+      autoSaveCoordinator.flushAll()
+
+      val payloads = mutableMapOf<String, PageContentPayload>()
+      for (page in allPages) {
+        val cached = loadedPagePayloads[page.id]
+        if (cached != null) {
+          payloads[page.id] = cached
+        } else {
+          repository.readPageContent(page).onSuccess { payloads[page.id] = it }
+        }
+      }
+
+      val customTemplates = _uiState.value.templates
+        .filter { !it.isBuiltIn && it.filePath != null }
+        .mapNotNull { tpl -> featureRepository.resolveTemplateFile(tpl)?.let { tpl.id to it } }
+        .toMap()
+      val sourcePdf = featureRepository.resolveSourcePdfFile(doc)
+
+      val result = runCatching {
+        val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val safeName = doc.title.replace(Regex("[^a-zA-Z0-9._ -]"), "_").ifBlank { "Greatnotes_Document" }
+        val outFile = File(exportsDir, "$safeName.pdf")
+        outFile.outputStream().use { out ->
+          PdfEngine.exportDocumentToPdf(
+            outputStream = out,
+            pages = allPages,
+            payloadsByPageId = payloads,
+            sourcePdfFile = sourcePdf,
+            customTemplateFilesById = customTemplates,
+            mediaBaseDir = mediaBaseDir,
+          ).getOrThrow()
+        }
+
+        repository.markDocumentShared(doc.id)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+          type = "application/pdf"
+          putExtra(Intent.EXTRA_STREAM, uri)
+          putExtra(Intent.EXTRA_SUBJECT, doc.title)
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(shareIntent, "Share \"${doc.title}\"").apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+      }
+
+      _uiState.update {
+        it.copy(
+          isExporting = false,
+          statusMessage = result.fold(
+            onSuccess = { "Opened Android Share Sheet" },
+            onFailure = { err -> err.localizedMessage ?: "Unable to share document" },
+          ),
+        )
+      }
+    }
+  }
+
+  fun createQuickStickyNote(x: Float, y: Float, colorArgb: Long = 0xFFFEF08AL): TextBoxObject {
+    val existing = _uiState.value.activePageContent
+    val nextZ = (existing?.let { LassoEngine.maxZIndex(it) } ?: 0) + 1
+    return TextBoxObject(
+      id = UUID.randomUUID().toString(),
+      x = x,
+      y = y,
+      width = 210f,
+      height = 140f,
+      text = "Sticky note…",
+      fontSizePt = 16f,
+      textColorArgb = 0xFF1E293BL,
+      backgroundColorArgb = colorArgb,
+      zIndex = nextZ,
+    )
   }
   // endregion
 

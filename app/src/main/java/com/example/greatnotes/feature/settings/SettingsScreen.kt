@@ -1,6 +1,8 @@
 package com.example.greatnotes.feature.settings
 
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -12,20 +14,36 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.greatnotes.core.backup.BackupManager
 import com.example.greatnotes.core.designsystem.ExpressiveMorphingChip
 import com.example.greatnotes.core.model.PageOrientation
 import com.example.greatnotes.core.model.PalmRejectionSensitivity
@@ -34,6 +52,9 @@ import com.example.greatnotes.core.model.PaperTemplateType
 import com.example.greatnotes.core.storage.GreatnotesSettings
 import com.example.greatnotes.core.storage.SettingsRepository
 import com.example.ui.theme.AppThemeMode
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.launch
 
 @Composable
@@ -41,9 +62,61 @@ fun SettingsScreen(
   settings: GreatnotesSettings,
   storageUsageBytes: Long,
   settingsRepository: SettingsRepository,
+  backupManager: BackupManager,
+  onStorageChanged: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
+  val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  var backupBusy by remember { mutableStateOf(false) }
+  var backupStatusMessage by remember { mutableStateOf<String?>(null) }
+
+  val createBackupLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("application/zip"),
+  ) { uri ->
+    if (uri != null) {
+      scope.launch {
+        backupBusy = true
+        backupStatusMessage = "Creating full editable backup…"
+        val result = runCatching {
+          context.contentResolver.openOutputStream(uri)?.use { os ->
+            backupManager.exportFullBackup(os).getOrThrow()
+          } ?: error("Unable to open backup destination.")
+        }
+        backupBusy = false
+        backupStatusMessage = result.fold(
+          onSuccess = { s ->
+            "Backup saved: ${s.documentCount} doc(s), ${s.pageCount} page(s), ${s.flashcardCount} flashcard(s), ${s.audioCount} audio note(s)."
+          },
+          onFailure = { err -> "Backup failed: ${err.localizedMessage ?: "Unknown error"}" },
+        )
+      }
+    }
+  }
+
+  val restoreBackupLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) {
+      scope.launch {
+        backupBusy = true
+        backupStatusMessage = "Restoring library from backup…"
+        val result = runCatching {
+          context.contentResolver.openInputStream(uri)?.use { input ->
+            backupManager.restoreBackup(input).getOrThrow()
+          } ?: error("Unable to open selected backup archive.")
+        }
+        backupBusy = false
+        onStorageChanged()
+        backupStatusMessage = result.fold(
+          onSuccess = { s ->
+            "Restored ${s.documentCount} doc(s), ${s.pageCount} page(s), ${s.flashcardCount} card(s), and ${s.filesBundled} file(s)."
+          },
+          onFailure = { err -> "Restore failed: ${err.localizedMessage ?: "Invalid backup archive"}" },
+        )
+      }
+    }
+  }
 
   LazyColumn(
     modifier = modifier
@@ -207,9 +280,9 @@ fun SettingsScreen(
       }
     }
 
-    // 4. Local Storage, Sync & Privacy
+    // 4. Local Storage, Backup & Restore
     item {
-      SettingsSectionCard(title = "Local Storage & Privacy") {
+      SettingsSectionCard(title = "Backup, Restore & Storage") {
         val formattedSize = formatBytes(storageUsageBytes)
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -219,7 +292,7 @@ fun SettingsScreen(
           Column(modifier = Modifier.weight(1f)) {
             Text("Local Document Storage", style = MaterialTheme.typography.titleSmall)
             Text(
-              text = "Atomic crash-safe storage on device (offline-first, no account required).",
+              text = "Atomic crash-safe on-device storage (100% offline-first, no account required).",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -231,9 +304,84 @@ fun SettingsScreen(
           )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
         Text(
-          text = "Cloud Sync & Greatnotes AI are modular opt-in capabilities scheduled for Stage 6. Your documents currently stay 100% on-device.",
+          text = "Create a full editable .gnbackup archive containing all notebooks, folders, handwriting ink, imported PDFs, audio notes, and SM-2 flashcards.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Button(
+            onClick = {
+              val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+              createBackupLauncher.launch("greatnotes_backup_$stamp.gnbackup.zip")
+            },
+            enabled = !backupBusy,
+            modifier = Modifier
+              .weight(1f)
+              .testTag("settings_create_backup_btn"),
+          ) {
+            Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.size(6.dp))
+            Text("Create Backup")
+          }
+
+          FilledTonalButton(
+            onClick = {
+              restoreBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+            },
+            enabled = !backupBusy,
+            modifier = Modifier
+              .weight(1f)
+              .testTag("settings_restore_backup_btn"),
+          ) {
+            Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.size(6.dp))
+            Text("Restore")
+          }
+        }
+
+        OutlinedButton(
+          onClick = {
+            scope.launch {
+              val freed = backupManager.clearExportCache(context.cacheDir)
+              onStorageChanged()
+              backupStatusMessage = if (freed > 0L) {
+                "Cleared ${formatBytes(freed)} of temporary export cache."
+              } else {
+                "Export cache is already clean."
+              }
+            }
+          },
+          enabled = !backupBusy,
+          modifier = Modifier.testTag("settings_clear_cache_btn"),
+        ) {
+          Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.size(6.dp))
+          Text("Clear Export Cache")
+        }
+
+        if (backupStatusMessage != null) {
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = backupStatusMessage ?: "",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+          text = "Greatnotes v1.0.0-prev1 • Offline-first local mode active (all notebooks, audio, and study data remain privately on your device).",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

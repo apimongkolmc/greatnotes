@@ -295,6 +295,7 @@ class DocumentFeaturesUnitTest {
           ),
         )
         override suspend fun getById(pageId: String): PageEntity? = null
+        override suspend fun getAllPages(): List<PageEntity> = emptyList()
         override suspend fun upsert(page: PageEntity) {}
         override suspend fun upsertAll(pages: List<PageEntity>) {}
         override suspend fun markSaved(pageId: String, now: Long) { markedSavedPageId = pageId }
@@ -312,6 +313,8 @@ class DocumentFeaturesUnitTest {
         override fun observeById(documentId: String): Flow<DocumentEntity?> = emptyFlow()
         override suspend fun getById(documentId: String): DocumentEntity? = null
         override suspend fun getAllTrashed(): List<DocumentEntity> = emptyList()
+        override suspend fun getAllDocuments(): List<DocumentEntity> = emptyList()
+        override suspend fun setShared(documentId: String, shared: Boolean, now: Long) {}
         override suspend fun getActiveInFolder(folderId: String): List<DocumentEntity> = emptyList()
         override suspend fun upsert(document: DocumentEntity) {}
         override suspend fun update(document: DocumentEntity) {}

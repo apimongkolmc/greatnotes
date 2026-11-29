@@ -3,6 +3,7 @@ package com.example.greatnotes
 import android.app.Application
 import com.example.greatnotes.core.audio.AudioNoteManager
 import com.example.greatnotes.core.audio.AudioNotesRepository
+import com.example.greatnotes.core.backup.BackupManager
 import com.example.greatnotes.core.storage.AtomicFileStore
 import com.example.greatnotes.core.storage.AutoSaveCoordinator
 import com.example.greatnotes.core.storage.DocumentFeatureRepository
@@ -30,6 +31,7 @@ class AppContainer(application: Application) {
   val audioNotesRepository: AudioNotesRepository = AudioNotesRepository(database, fileStore)
   val audioNoteManager: AudioNoteManager = AudioNoteManager(application)
   val studyRepository: StudyRepository = StudyRepository(database)
+  val backupManager: BackupManager = BackupManager(database, fileStore, documentFeatureRepository)
   val autoSaveCoordinator: AutoSaveCoordinator = AutoSaveCoordinator(
     fileStore = fileStore,
     pageDao = database.pageDao(),

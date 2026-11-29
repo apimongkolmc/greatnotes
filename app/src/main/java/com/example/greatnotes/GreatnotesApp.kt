@@ -316,6 +316,8 @@ fun GreatnotesApp(
                   settings = libraryState.settings,
                   storageUsageBytes = libraryState.storageUsageBytes,
                   settingsRepository = container.settingsRepository,
+                  backupManager = container.backupManager,
+                  onStorageChanged = { libraryViewModel.refreshStorageUsage() },
                 )
               }
               composable(GreatnotesRoutes.ROUTE_WORKSPACE) {

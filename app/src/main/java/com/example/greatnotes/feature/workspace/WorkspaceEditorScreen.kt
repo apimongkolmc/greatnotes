@@ -69,7 +69,9 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.PresentToAll
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
@@ -150,9 +152,10 @@ fun WorkspaceEditorScreen(
   var showExportDialog by remember { mutableStateOf(false) }
   var exportCurrentPageOnly by remember { mutableStateOf(false) }
 
-  // Stage 6 Sheet & Permission State
+  // Stage 6 Sheet, Presentation & Permission State
   var showAudioSheet by remember { mutableStateOf(false) }
   var showStudySheet by remember { mutableStateOf(false) }
+  var isPresenting by remember { mutableStateOf(false) }
   var micPermissionDenied by remember { mutableStateOf(false) }
 
   val scope = rememberCoroutineScope()
@@ -240,6 +243,7 @@ fun WorkspaceEditorScreen(
 
   BackHandler {
     when {
+      isPresenting -> isPresenting = false
       showAudioSheet -> showAudioSheet = false
       showStudySheet -> showStudySheet = false
       showElementsSheet -> showElementsSheet = false
@@ -278,6 +282,7 @@ fun WorkspaceEditorScreen(
     containerColor = MaterialTheme.colorScheme.surface,
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     topBar = {
+      if (!isPresenting) {
       // Top Navigation, Multi-Tab Strip, Undo/Redo, Export, Sidebar Toggle & Autosave Status
       Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -393,13 +398,33 @@ fun WorkspaceEditorScreen(
               )
             }
 
-            // Export PDF / PNG Button
+            // Presentation Mode (Laser Pointer) Button
+            if (!isTextDoc) {
+              IconButton(
+                onClick = {
+                  showToolProperties = false
+                  showPageSidebar = false
+                  viewModel.clearSelection()
+                  isPresenting = true
+                },
+                enabled = uiState.activeDocument != null,
+                modifier = Modifier.testTag("workspace_present_button"),
+              ) {
+                Icon(
+                  Icons.Rounded.PresentToAll,
+                  contentDescription = "Presentation mode",
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+
+            // Share & Export PDF / PNG Button
             IconButton(
               onClick = { showExportDialog = true },
               enabled = uiState.activeDocument != null && !uiState.isExporting,
               modifier = Modifier.testTag("workspace_export_button"),
             ) {
-              Icon(Icons.Rounded.FileUpload, contentDescription = "Export document")
+              Icon(Icons.Rounded.FileUpload, contentDescription = "Share or export document")
             }
 
             SaveStatusBadge(
@@ -423,6 +448,7 @@ fun WorkspaceEditorScreen(
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
         }
       }
+      } // end if (!isPresenting)
     },
   ) { innerPadding ->
     // Main Split Area: Optional Docked Sidebar (tablet) + Native Canvas & Expressive Overlays
@@ -492,7 +518,7 @@ fun WorkspaceEditorScreen(
             update = { canvasView ->
               canvasViewRef = canvasView
               canvasView.isInfiniteCanvas = isWhiteboard
-              canvasView.isReadOnly = uiState.isReadOnly
+              canvasView.isReadOnly = uiState.isReadOnly || isPresenting
               canvasView.activeTool = uiState.activeTool
               canvasView.activeColorArgb = uiState.activeColorArgb
               canvasView.tapeColorArgb = uiState.tapeColorArgb
@@ -580,7 +606,7 @@ fun WorkspaceEditorScreen(
         }
 
         // Top Floating Material 3 Expressive Handwriting & Document Tool Dock (Canvas documents only)
-        if (!isTextDoc) {
+        if (!isTextDoc && !isPresenting) {
         Column(
           modifier = Modifier
             .align(Alignment.TopCenter)
@@ -869,7 +895,7 @@ fun WorkspaceEditorScreen(
         } // end if (!isTextDoc)
 
         // Infinite Canvas Whiteboard Mini-Map HUD
-        if (isWhiteboard && activePayload != null) {
+        if (isWhiteboard && !isPresenting && activePayload != null) {
           WhiteboardMiniMapHud(
             payload = activePayload,
             viewport = uiState.viewport,
@@ -912,7 +938,7 @@ fun WorkspaceEditorScreen(
         }
 
         // Bottom Floating Page Navigation & Zoom Pill (Canvas documents only)
-        if (!isTextDoc) {
+        if (!isTextDoc && !isPresenting) {
           ExpressiveFloatingToolbar(
             scrollable = true,
             modifier = Modifier
@@ -957,6 +983,17 @@ fun WorkspaceEditorScreen(
 
               Spacer(modifier = Modifier.width(4.dp))
             } else {
+              IconButton(
+                onClick = {
+                  if (!uiState.isReadOnly) {
+                    val sticky = viewModel.createQuickStickyNote(x = -105f, y = -70f)
+                    editingTextBox = sticky to false
+                  }
+                },
+                modifier = Modifier.testTag("whiteboard_sticky_note_button"),
+              ) {
+                Icon(Icons.Rounded.StickyNote2, contentDescription = "Add sticky note")
+              }
               IconButton(onClick = { canvasViewRef?.fitToContent() }) {
                 Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Fit whiteboard content")
               }
@@ -981,6 +1018,21 @@ fun WorkspaceEditorScreen(
               Icon(Icons.Rounded.ZoomIn, contentDescription = "Zoom in")
             }
           }
+        }
+
+        // Distraction-Free Presentation Mode Overlay with Fading Laser Pointer
+        if (isPresenting && !isTextDoc) {
+          PresentationModeOverlay(
+            pageNumberOneBased = uiState.activePageIndex + 1,
+            totalPages = uiState.pages.size.coerceAtLeast(1),
+            isWhiteboard = isWhiteboard,
+            onPreviousPage = { viewModel.selectPage(uiState.activePageIndex - 1) },
+            onNextPage = { viewModel.selectPage(uiState.activePageIndex + 1) },
+            onExitPresentation = { isPresenting = false },
+            modifier = Modifier
+              .fillMaxSize()
+              .zIndex(5f),
+          )
         }
 
         // Compact-screen Slide-Over Page & Outline Sidebar Drawer
@@ -1091,6 +1143,10 @@ fun WorkspaceEditorScreen(
       totalPages = uiState.pages.size,
       isExporting = uiState.isExporting,
       onDismiss = { showExportDialog = false },
+      onSharePdf = {
+        showExportDialog = false
+        viewModel.shareDocumentAsPdf(context)
+      },
       onExportFullPdf = {
         exportCurrentPageOnly = false
         showExportDialog = false

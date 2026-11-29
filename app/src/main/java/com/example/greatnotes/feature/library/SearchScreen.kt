@@ -32,6 +32,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.greatnotes.core.designsystem.ExpressiveEmptyStateCard
@@ -158,7 +162,12 @@ fun SearchScreen(
                   modifier = Modifier.size(24.dp),
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                  Text(doc.title, style = MaterialTheme.typography.titleMedium)
+                  val highlightBg = MaterialTheme.colorScheme.primaryContainer
+                  val highlightFg = MaterialTheme.colorScheme.onPrimaryContainer
+                  Text(
+                    text = highlightQueryMatches(doc.title, uiState.searchQuery, highlightBg, highlightFg),
+                    style = MaterialTheme.typography.titleMedium,
+                  )
                   Text(
                     "${doc.documentType.displayName} • ${doc.pageCount} pages",
                     style = MaterialTheme.typography.bodySmall,
@@ -166,8 +175,13 @@ fun SearchScreen(
                   )
                   if (contentHit != null) {
                     val snippet = contentHit.content.trim().replace(Regex("\\s+"), " ")
+                    val sourceLabel = when (contentHit.sourceType) {
+                      "OUTLINE" -> "Outline"
+                      "TEXT_BOX" -> "Notes"
+                      else -> "Match"
+                    }
                     Text(
-                      text = "Match: $snippet",
+                      text = highlightQueryMatches("$sourceLabel: $snippet", uiState.searchQuery, highlightBg, highlightFg),
                       style = MaterialTheme.typography.bodySmall,
                       color = MaterialTheme.colorScheme.primary,
                       maxLines = 2,
@@ -180,6 +194,34 @@ fun SearchScreen(
           }
         }
       }
+    }
+  }
+}
+
+private fun highlightQueryMatches(
+  text: String,
+  query: String,
+  highlightBg: Color,
+  highlightFg: Color,
+): AnnotatedString {
+  val needle = query.trim()
+  if (needle.isEmpty()) return AnnotatedString(text)
+  return buildAnnotatedString {
+    append(text)
+    var searchIndex = 0
+    while (searchIndex < text.length) {
+      val idx = text.indexOf(needle, startIndex = searchIndex, ignoreCase = true)
+      if (idx < 0) break
+      addStyle(
+        style = SpanStyle(
+          background = highlightBg,
+          color = highlightFg,
+          fontWeight = FontWeight.SemiBold,
+        ),
+        start = idx,
+        end = idx + needle.length,
+      )
+      searchIndex = idx + needle.length
     }
   }
 }

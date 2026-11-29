@@ -2,6 +2,9 @@ package com.example.greatnotes
 
 import com.example.greatnotes.core.audio.AudioBookmark
 import com.example.greatnotes.core.audio.AudioBookmarkSerializer
+import com.example.greatnotes.core.backup.BackupArchiveCodec
+import com.example.greatnotes.core.backup.BackupFolderRecord
+import com.example.greatnotes.core.backup.GreatnotesBackupManifest
 import com.example.greatnotes.core.handwriting.EraserEngine
 import com.example.greatnotes.core.handwriting.EraserMode
 import com.example.greatnotes.core.handwriting.StrokeGeometry
@@ -210,5 +213,24 @@ class Stage6AdvancedFeaturesUnitTest {
     val r2 = EraserEngine.applyEraser(r1.payload, 150f, 214f, 12f, EraserMode.OBJECT)
     assertFalse(r2.changed)
     assertEquals(1, r2.payload.tapes.size)
+  }
+
+  @Test
+  fun backupArchiveCodec_roundTripsManifestAndBlocksZipSlipPaths() {
+    val manifest = GreatnotesBackupManifest(
+      appVersion = "1.0.0-prev1",
+      folders = listOf(BackupFolderRecord(id = "f1", name = "University")),
+    )
+    val encoded = BackupArchiveCodec.encodeManifest(manifest)
+    val decoded = BackupArchiveCodec.decodeManifest(encoded)
+    assertEquals("1.0.0-prev1", decoded.appVersion)
+    assertEquals(1, decoded.folders.size)
+    assertEquals("University", decoded.folders.first().name)
+
+    // Zip-slip path traversal rejection
+    assertEquals("greatnotes_data/pages/p1.json", BackupArchiveCodec.sanitizeRelativePath("greatnotes_data/pages/p1.json"))
+    assertEquals(null, BackupArchiveCodec.sanitizeRelativePath("../etc/passwd"))
+    assertEquals(null, BackupArchiveCodec.sanitizeRelativePath("greatnotes_data/../../evil.txt"))
+    assertEquals(null, BackupArchiveCodec.sanitizeRelativePath("C:/windows/system32"))
   }
 }

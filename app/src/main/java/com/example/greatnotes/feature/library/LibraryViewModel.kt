@@ -25,11 +25,16 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class LibrarySection(val label: String) {
-  DOCUMENTS("Documents"),
+  DOCUMENTS("Notes"),
   FAVORITES("Favorites"),
   RECENT("Recent"),
   SHARED("Shared"),
   TRASH("Trash"),
+  ;
+
+  companion object {
+    val NOTES: LibrarySection get() = DOCUMENTS
+  }
 }
 
 data class LibraryUiState(

@@ -115,11 +115,19 @@ fun ExpressiveMorphingChip(
   )
 
   val profile = LocalAdaptiveWindowProfile.current
+  val isCompactChip = profile.isCompactOrSmallPhone || profile.effectiveFontAdjustedWidthDp < 370f
+  val chipMinHeight = when {
+    profile.isTelevision -> 48.dp
+    isCompactChip -> 34.dp
+    else -> 40.dp
+  }
+  val chipHorizontalPad = if (isCompactChip) 10.dp else 14.dp
+  val chipVerticalPad = if (isCompactChip) 5.dp else 8.dp
 
   Surface(
     modifier = modifier
       .minimumInteractiveComponentSize()
-      .defaultMinSize(minWidth = profile.minInteractiveTargetDp, minHeight = if (profile.isTelevision) 48.dp else 40.dp)
+      .defaultMinSize(minWidth = if (isCompactChip) 38.dp else profile.minInteractiveTargetDp, minHeight = chipMinHeight)
       .adaptiveFocusableHighlight(RoundedCornerShape(cornerRadius))
       .clip(RoundedCornerShape(cornerRadius))
       .clickable(onClick = onClick),
@@ -132,22 +140,22 @@ fun ExpressiveMorphingChip(
   ) {
     Row(
       modifier = Modifier
-        .defaultMinSize(minHeight = if (profile.isTelevision) 48.dp else 40.dp)
-        .padding(horizontal = 14.dp, vertical = 8.dp),
+        .defaultMinSize(minHeight = chipMinHeight)
+        .padding(horizontal = chipHorizontalPad, vertical = chipVerticalPad),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      horizontalArrangement = Arrangement.spacedBy(if (isCompactChip) 4.dp else 6.dp),
     ) {
       if (icon != null) {
         Icon(
           imageVector = icon,
           contentDescription = null,
           tint = contentColor,
-          modifier = Modifier.size(18.dp),
+          modifier = Modifier.size(if (isCompactChip) 16.dp else 18.dp),
         )
       }
       Text(
         text = label,
-        style = MaterialTheme.typography.labelLarge,
+        style = if (isCompactChip) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
         color = contentColor,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -168,13 +176,18 @@ fun ExpressiveSplitActionButton(
   modifier: Modifier = Modifier,
 ) {
   val profile = LocalAdaptiveWindowProfile.current
-  val btnHeight = if (profile.isTelevision) 56.dp else if (profile.isCompactHeight) 44.dp else 52.dp
-  val leftShape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp, topEnd = 8.dp, bottomEnd = 8.dp)
-  val rightShape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 28.dp, bottomEnd = 28.dp)
+  val isCompactBtn = profile.isCompactOrSmallPhone || profile.effectiveFontAdjustedWidthDp < 370f
+  val btnHeight = when {
+    profile.isTelevision -> 56.dp
+    profile.isCompactHeight || isCompactBtn -> 40.dp
+    else -> 46.dp
+  }
+  val leftShape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp, topEnd = 6.dp, bottomEnd = 6.dp)
+  val rightShape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 24.dp, bottomEnd = 24.dp)
 
   Row(
     modifier = modifier,
-    horizontalArrangement = Arrangement.spacedBy(3.dp),
+    horizontalArrangement = Arrangement.spacedBy(2.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Surface(
@@ -186,23 +199,26 @@ fun ExpressiveSplitActionButton(
       shape = leftShape,
       color = MaterialTheme.colorScheme.primary,
       contentColor = MaterialTheme.colorScheme.onPrimary,
-      shadowElevation = 4.dp,
+      shadowElevation = 3.dp,
     ) {
       Row(
         modifier = Modifier
           .defaultMinSize(minHeight = btnHeight)
-          .padding(start = 18.dp, end = 16.dp),
+          .padding(
+            start = if (isCompactBtn) 12.dp else 16.dp,
+            end = if (isCompactBtn) 10.dp else 14.dp,
+          ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isCompactBtn) 4.dp else 6.dp),
       ) {
         Icon(
           imageVector = Icons.Rounded.Add,
           contentDescription = null,
-          modifier = Modifier.size(22.dp),
+          modifier = Modifier.size(if (isCompactBtn) 18.dp else 20.dp),
         )
         Text(
           text = primaryLabel,
-          style = MaterialTheme.typography.labelLarge,
+          style = if (isCompactBtn) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
           maxLines = 1,
         )
       }
@@ -217,16 +233,16 @@ fun ExpressiveSplitActionButton(
       shape = rightShape,
       color = MaterialTheme.colorScheme.primary,
       contentColor = MaterialTheme.colorScheme.onPrimary,
-      shadowElevation = 4.dp,
+      shadowElevation = 3.dp,
     ) {
       Box(
-        modifier = Modifier.size(width = profile.minInteractiveTargetDp, height = btnHeight),
+        modifier = Modifier.size(width = if (isCompactBtn) 38.dp else 44.dp, height = btnHeight),
         contentAlignment = Alignment.Center,
       ) {
         Icon(
           imageVector = Icons.Rounded.KeyboardArrowDown,
           contentDescription = "More create options",
-          modifier = Modifier.size(22.dp),
+          modifier = Modifier.size(if (isCompactBtn) 18.dp else 20.dp),
         )
       }
     }
@@ -294,7 +310,11 @@ private fun SegmentIconButton(
     animationSpec = ExpressiveMotion.effectsSpring(),
     label = "segmentTint",
   )
-  val buttonSize = if (profile.isTelevision) 48.dp else 40.dp
+  val buttonSize = when {
+    profile.isTelevision -> 48.dp
+    profile.isCompactOrSmallPhone -> 34.dp
+    else -> 38.dp
+  }
   Box(
     modifier = Modifier
       .testTag(tag)
@@ -310,7 +330,7 @@ private fun SegmentIconButton(
       imageVector = icon,
       contentDescription = contentDescription,
       tint = tint,
-      modifier = Modifier.size(20.dp),
+      modifier = Modifier.size(if (profile.isCompactOrSmallPhone) 18.dp else 20.dp),
     )
   }
 }

@@ -149,7 +149,7 @@ data class BackupFlashcardRecord(
 @JsonClass(generateAdapter = true)
 data class GreatnotesBackupManifest(
   val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
-  val appVersion: String = "1.0.0-prev5",
+  val appVersion: String = "1.0.0",
   val createdAtMs: Long = System.currentTimeMillis(),
   val folders: List<BackupFolderRecord> = emptyList(),
   val documents: List<BackupDocumentRecord> = emptyList(),

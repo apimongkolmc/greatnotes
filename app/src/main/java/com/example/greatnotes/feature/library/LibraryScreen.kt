@@ -157,40 +157,58 @@ fun LibraryScreen(
       Spacer(modifier = Modifier.height(if (windowProfile.isCompactHeight) 8.dp else 12.dp))
 
       // Top Section Header + Controls
+      val isCompactPhone = windowProfile.widthDp < 390f || (windowProfile.widthDp / windowProfile.fontScale) < 350f
+      val headerTextStyle = when {
+        isCompactPhone -> MaterialTheme.typography.headlineSmall
+        windowProfile.widthDp < 600f -> MaterialTheme.typography.headlineMedium
+        else -> MaterialTheme.typography.headlineLarge
+      }
+      val summaryCountText = com.example.greatnotes.core.adaptive.AdaptiveWindowProfileEngine.formatLibrarySummaryCount(
+        folderCount = uiState.folders.size,
+        noteCount = uiState.documents.size,
+        widthDp = windowProfile.widthDp,
+        fontScale = windowProfile.fontScale,
+      )
+
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
           Text(
             text = uiState.breadcrumb.lastOrNull()?.name ?: uiState.section.label,
-            style = MaterialTheme.typography.headlineLarge,
+            style = headerTextStyle,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
-          val countText = "${uiState.folders.size} folders • ${uiState.documents.size} documents"
           Text(
-            text = countText,
+            text = summaryCountText,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
         }
 
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           if (openTabCount > 0) {
             OutlinedButton(
               onClick = onResumeWorkspace,
               shape = CircleShape,
+              contentPadding = PaddingValues(
+                horizontal = if (isCompactPhone) 10.dp else 14.dp,
+                vertical = if (isCompactPhone) 6.dp else 8.dp,
+              ),
               modifier = Modifier.testTag("resume_workspace_button"),
             ) {
-              Icon(Icons.Rounded.AutoStories, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("Open ($openTabCount)")
+              Icon(Icons.Rounded.AutoStories, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(if (isCompactPhone) "$openTabCount" else "Open ($openTabCount)")
             }
           }
 
@@ -199,6 +217,10 @@ fun LibraryScreen(
               onClick = { showEmptyTrashConfirm = true },
               colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
               shape = CircleShape,
+              contentPadding = PaddingValues(
+                horizontal = if (isCompactPhone) 12.dp else 16.dp,
+                vertical = if (isCompactPhone) 8.dp else 10.dp,
+              ),
               modifier = Modifier.testTag("empty_trash_button"),
             ) {
               Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -280,7 +302,7 @@ fun LibraryScreen(
 
       // Breadcrumbs when inside a nested folder
       if (uiState.breadcrumb.isNotEmpty()) {
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Row(
           modifier = Modifier
             .fillMaxWidth()
@@ -292,7 +314,7 @@ fun LibraryScreen(
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Up one folder")
           }
           TextButton(onClick = { viewModel.openFolder(null) }) {
-            Text("Documents")
+            Text("Notes")
           }
           uiState.breadcrumb.forEach { crumb ->
             Icon(
@@ -308,15 +330,15 @@ fun LibraryScreen(
         }
       }
 
-      Spacer(modifier = Modifier.height(12.dp))
+      Spacer(modifier = Modifier.height(if (isCompactPhone) 8.dp else 12.dp))
 
-      // Section Quick Pills (when on compact or for quick switching to Favorites / Recent / Shared / Trash)
+      // Section Quick Pills (Notes / Favorites / Recent / Shared / Trash)
       Row(
         modifier = Modifier
           .fillMaxWidth()
           .horizontalScroll(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isCompactPhone) 6.dp else 8.dp),
       ) {
         LibrarySection.entries.forEach { section ->
           ExpressiveMorphingChip(
@@ -328,19 +350,19 @@ fun LibraryScreen(
         }
       }
 
-      Spacer(modifier = Modifier.height(12.dp))
+      Spacer(modifier = Modifier.height(if (isCompactPhone) 8.dp else 10.dp))
 
-      // Filter, Sort & View Mode Bar
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
+      // Responsive Filter, Sort & View Mode Controls:
+      // On phones (<600dp), filter chips and Sort + Grid/List controls sit in a clean stacked layout
+      // so filter chips and Sort/Grid-List never collide or clip.
+      val stackFilterAndSortControls = windowProfile.widthDp < 560f ||
+        (windowProfile.widthDp / windowProfile.fontScale) < 520f
+
+      val filterChipsRow: @Composable (Modifier) -> Unit = { rowMod ->
         Row(
-          modifier = Modifier
-            .weight(1f)
-            .horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = rowMod.horizontalScroll(rememberScrollState()),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(if (isCompactPhone) 6.dp else 8.dp),
         ) {
           ExpressiveMorphingChip(
             label = "All",
@@ -355,50 +377,91 @@ fun LibraryScreen(
             )
           }
         }
-
-        Spacer(modifier = Modifier.width(8.dp))
-
-        Box {
-          OutlinedButton(
-            onClick = { showSortMenu = true },
-            shape = CircleShape,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            modifier = Modifier.testTag("sort_menu_button"),
-          ) {
-            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort", modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(uiState.sortOption.displayName, style = MaterialTheme.typography.labelMedium)
-          }
-          DropdownMenu(
-            expanded = showSortMenu,
-            onDismissRequest = { showSortMenu = false },
-          ) {
-            SortOption.entries.forEach { opt ->
-              DropdownMenuItem(
-                text = { Text(opt.displayName) },
-                onClick = {
-                  viewModel.setSortOption(opt)
-                  showSortMenu = false
-                },
-              )
-            }
-          }
-        }
-
-        Spacer(modifier = Modifier.width(8.dp))
-
-        ExpressiveSegmentedIconPair(
-          firstIcon = Icons.Rounded.GridView,
-          firstContentDescription = "Grid view",
-          firstSelected = uiState.isGridView,
-          onFirstClick = { viewModel.setGridView(true) },
-          secondIcon = Icons.AutoMirrored.Rounded.FormatListBulleted,
-          secondContentDescription = "List view",
-          onSecondClick = { viewModel.setGridView(false) },
-        )
       }
 
-      Spacer(modifier = Modifier.height(14.dp))
+      val sortAndViewControlsRow: @Composable () -> Unit = {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Box {
+            OutlinedButton(
+              onClick = { showSortMenu = true },
+              shape = CircleShape,
+              contentPadding = PaddingValues(
+                horizontal = if (isCompactPhone) 10.dp else 12.dp,
+                vertical = if (isCompactPhone) 6.dp else 8.dp,
+              ),
+              modifier = Modifier.testTag("sort_menu_button"),
+            ) {
+              Icon(
+                Icons.AutoMirrored.Rounded.Sort,
+                contentDescription = "Sort",
+                modifier = Modifier.size(if (isCompactPhone) 16.dp else 18.dp),
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text = uiState.sortOption.displayName,
+                style = if (isCompactPhone) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            DropdownMenu(
+              expanded = showSortMenu,
+              onDismissRequest = { showSortMenu = false },
+            ) {
+              SortOption.entries.forEach { opt ->
+                DropdownMenuItem(
+                  text = { Text(opt.displayName) },
+                  onClick = {
+                    viewModel.setSortOption(opt)
+                    showSortMenu = false
+                  },
+                )
+              }
+            }
+          }
+
+          ExpressiveSegmentedIconPair(
+            firstIcon = Icons.Rounded.GridView,
+            firstContentDescription = "Grid view",
+            firstSelected = uiState.isGridView,
+            onFirstClick = { viewModel.setGridView(true) },
+            secondIcon = Icons.AutoMirrored.Rounded.FormatListBulleted,
+            secondContentDescription = "List view",
+            onSecondClick = { viewModel.setGridView(false) },
+          )
+        }
+      }
+
+      if (stackFilterAndSortControls) {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          filterChipsRow(Modifier.fillMaxWidth())
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+          ) {
+            sortAndViewControlsRow()
+          }
+        }
+      } else {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          filterChipsRow(Modifier.weight(1f))
+          Spacer(modifier = Modifier.width(8.dp))
+          sortAndViewControlsRow()
+        }
+      }
+
+      Spacer(modifier = Modifier.height(if (isCompactPhone) 10.dp else 14.dp))
 
       // Library Content
       val isEmpty = uiState.folders.isEmpty() && uiState.documents.isEmpty()
@@ -407,17 +470,17 @@ fun LibraryScreen(
           LibrarySection.TRASH -> Triple(
             Icons.Rounded.Delete,
             "Trash is empty",
-            "Deleted folders and documents appear here so you can restore them safely before permanent removal.",
+            "Deleted folders and notes appear here so you can restore them safely before permanent removal.",
           )
           LibrarySection.SHARED -> Triple(
             Icons.Rounded.FolderShared,
-            "No shared documents yet",
+            "No shared notes yet",
             "Export or share any notebook as PDF or PNG from its top bar to see it listed here.",
           )
           LibrarySection.FAVORITES -> Triple(
             Icons.Rounded.Star,
             "No favorites pinned",
-            "Star important notebooks or folders to keep them within one tap.",
+            "Star important notes or folders to keep them within one tap.",
           )
           else -> Triple(
             Icons.Rounded.Draw,
@@ -463,11 +526,12 @@ fun LibraryScreen(
           },
         )
       } else if (uiState.isGridView) {
+        val gridSpacing = windowProfile.libraryGridSpacingDp
         LazyVerticalGrid(
           columns = GridCells.Adaptive(minSize = windowProfile.libraryGridMinCardWidthDp),
           contentPadding = PaddingValues(bottom = 104.dp),
-          horizontalArrangement = Arrangement.spacedBy(14.dp),
-          verticalArrangement = Arrangement.spacedBy(14.dp),
+          horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+          verticalArrangement = Arrangement.spacedBy(gridSpacing),
           modifier = Modifier.fillMaxSize(),
         ) {
           if (uiState.folders.isNotEmpty()) {
@@ -502,7 +566,7 @@ fun LibraryScreen(
           if (uiState.documents.isNotEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
               Text(
-                text = "Documents",
+                text = "Notes",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = if (uiState.folders.isNotEmpty()) 6.dp else 0.dp),
@@ -626,7 +690,7 @@ fun LibraryScreen(
 
   renameDocTarget?.let { target ->
     RenameItemDialog(
-      title = "Rename Document",
+      title = "Rename Note",
       initialValue = target.title,
       onDismiss = { renameDocTarget = null },
       onConfirm = { newTitle ->
@@ -689,7 +753,7 @@ fun LibraryScreen(
       onDismissRequest = { showEmptyTrashConfirm = false },
       shape = MaterialTheme.shapes.large,
       title = { Text("Empty Trash Permanently?") },
-      text = { Text("All folders and documents currently in Trash will be permanently deleted and cannot be recovered.") },
+      text = { Text("All folders and notes currently in Trash will be permanently deleted and cannot be recovered.") },
       confirmButton = {
         Button(
           onClick = {
@@ -718,6 +782,8 @@ private fun FolderGridCard(
 ) {
   var menuExpanded by remember { mutableStateOf(false) }
   val folderColor = Color(folder.colorArgb)
+  val windowProfile = LocalAdaptiveWindowProfile.current
+  val isNarrowCard = windowProfile.widthDp < 390f
 
   Surface(
     modifier = Modifier
@@ -731,28 +797,28 @@ private fun FolderGridCard(
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
   ) {
     Row(
-      modifier = Modifier.padding(14.dp),
+      modifier = Modifier.padding(if (isNarrowCard) 10.dp else 14.dp),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      horizontalArrangement = Arrangement.spacedBy(if (isNarrowCard) 8.dp else 12.dp),
     ) {
       Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(if (isNarrowCard) 13.dp else 16.dp),
         color = folderColor.copy(alpha = 0.16f),
-        modifier = Modifier.size(46.dp),
+        modifier = Modifier.size(if (isNarrowCard) 40.dp else 46.dp),
       ) {
         Box(contentAlignment = Alignment.Center) {
           Icon(
             imageVector = Icons.Rounded.Folder,
             contentDescription = null,
             tint = folderColor,
-            modifier = Modifier.size(26.dp),
+            modifier = Modifier.size(if (isNarrowCard) 22.dp else 26.dp),
           )
         }
       }
       Column(modifier = Modifier.weight(1f)) {
         Text(
           text = folder.name,
-          style = MaterialTheme.typography.titleMedium,
+          style = if (isNarrowCard) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
@@ -760,10 +826,15 @@ private fun FolderGridCard(
           text = folder.iconName.replaceFirstChar { it.uppercase() },
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
         )
       }
       Box {
-        IconButton(onClick = { menuExpanded = true }) {
+        IconButton(
+          onClick = { menuExpanded = true },
+          modifier = Modifier.size(if (isNarrowCard) 32.dp else 40.dp),
+        ) {
           Icon(Icons.Rounded.MoreVert, contentDescription = "Folder actions")
         }
         FolderActionMenu(
@@ -799,6 +870,8 @@ private fun DocumentGridCard(
   var menuExpanded by remember { mutableStateOf(false) }
   val coverColor = GreatnotesCoverPalette.colorFor(document.coverId)
   val dateFmt = remember { SimpleDateFormat("MMM d", Locale.getDefault()) }
+  val windowProfile = LocalAdaptiveWindowProfile.current
+  val isNarrowCard = windowProfile.widthDp < 390f
 
   Surface(
     modifier = Modifier
@@ -812,13 +885,13 @@ private fun DocumentGridCard(
     tonalElevation = 1.dp,
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
   ) {
-    Column(modifier = Modifier.padding(12.dp)) {
+    Column(modifier = Modifier.padding(if (isNarrowCard) 9.dp else 12.dp)) {
       // Expressive Tactile Notebook Cover Preview
       Box(
         modifier = Modifier
           .fillMaxWidth()
           .aspectRatio(0.78f)
-          .clip(RoundedCornerShape(18.dp))
+          .clip(RoundedCornerShape(if (isNarrowCard) 14.dp else 18.dp))
           .background(
             Brush.linearGradient(
               colors = listOf(coverColor, coverColor.copy(alpha = 0.82f)),
@@ -829,22 +902,22 @@ private fun DocumentGridCard(
         Box(
           modifier = Modifier
             .fillMaxHeight()
-            .width(12.dp)
+            .width(if (isNarrowCard) 9.dp else 12.dp)
             .background(Color.Black.copy(alpha = 0.22f)),
         )
         // Paper label inset on cover
         Surface(
-          shape = RoundedCornerShape(12.dp),
+          shape = RoundedCornerShape(if (isNarrowCard) 10.dp else 12.dp),
           color = Color(document.defaultPaperColorArgb).copy(alpha = 0.94f),
           modifier = Modifier
             .align(Alignment.Center)
-            .padding(horizontal = 22.dp)
+            .padding(horizontal = if (isNarrowCard) 14.dp else 22.dp)
             .fillMaxWidth(),
         ) {
-          Column(modifier = Modifier.padding(10.dp)) {
+          Column(modifier = Modifier.padding(if (isNarrowCard) 7.dp else 10.dp)) {
             Text(
               text = document.title,
-              style = MaterialTheme.typography.titleSmall,
+              style = if (isNarrowCard) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall,
               color = if (document.defaultPaperColorArgb == 0xFF1C2029L || document.defaultPaperColorArgb == 0xFF202A26L) {
                 Color.White
               } else {
@@ -853,11 +926,13 @@ private fun DocumentGridCard(
               maxLines = 2,
               overflow = TextOverflow.Ellipsis,
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(3.dp))
             Text(
               text = PaperTemplateType.fromId(document.defaultTemplateId).displayName,
               style = MaterialTheme.typography.labelSmall,
               color = Color(0xFF5A6375),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
           }
         }
@@ -867,13 +942,13 @@ private fun DocumentGridCard(
           color = Color.Black.copy(alpha = 0.45f),
           modifier = Modifier
             .align(Alignment.BottomEnd)
-            .padding(8.dp),
+            .padding(if (isNarrowCard) 6.dp else 8.dp),
         ) {
           Text(
             text = "${document.pageCount}p",
             style = MaterialTheme.typography.labelSmall,
             color = Color.White,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = if (isNarrowCard) 6.dp else 8.dp, vertical = 2.dp),
           )
         }
         if (document.isFavorite) {
@@ -883,13 +958,13 @@ private fun DocumentGridCard(
             tint = Color(0xFFFFD54F),
             modifier = Modifier
               .align(Alignment.TopEnd)
-              .padding(8.dp)
-              .size(20.dp),
+              .padding(if (isNarrowCard) 6.dp else 8.dp)
+              .size(if (isNarrowCard) 18.dp else 20.dp),
           )
         }
       }
 
-      Spacer(modifier = Modifier.height(10.dp))
+      Spacer(modifier = Modifier.height(if (isNarrowCard) 8.dp else 10.dp))
 
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -907,14 +982,15 @@ private fun DocumentGridCard(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
         }
         Box {
           IconButton(
             onClick = { menuExpanded = true },
-            modifier = Modifier.size(36.dp),
+            modifier = Modifier.size(if (isNarrowCard) 32.dp else 36.dp),
           ) {
-            Icon(Icons.Rounded.MoreVert, contentDescription = "Document actions", modifier = Modifier.size(20.dp))
+            Icon(Icons.Rounded.MoreVert, contentDescription = "Note actions", modifier = Modifier.size(20.dp))
           }
           DocumentActionMenu(
             expanded = menuExpanded,
@@ -1034,11 +1110,13 @@ private fun DocumentListRow(
           text = "${document.documentType.displayName} • ${document.pageCount} pages • ${dateFmt.format(Date(document.updatedAt))}",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
         )
       }
       Box {
         IconButton(onClick = { menuExpanded = true }) {
-          Icon(Icons.Rounded.MoreVert, contentDescription = "Document actions")
+          Icon(Icons.Rounded.MoreVert, contentDescription = "Note actions")
         }
         DocumentActionMenu(
           expanded = menuExpanded,
@@ -1122,7 +1200,7 @@ private fun DocumentActionMenu(
   DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
     if (isTrashMode) {
       DropdownMenuItem(
-        text = { Text("Restore Document") },
+        text = { Text("Restore Note") },
         leadingIcon = { Icon(Icons.Rounded.RestoreFromTrash, contentDescription = null) },
         onClick = onRestore,
       )
@@ -1158,7 +1236,7 @@ private fun DocumentActionMenu(
         onClick = onToggleFavorite,
       )
       DropdownMenuItem(
-        text = { Text("Document Info") },
+        text = { Text("Note Info") },
         leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null) },
         onClick = onInfo,
       )

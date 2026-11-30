@@ -1,9 +1,13 @@
 package com.example.greatnotes
 
+import com.example.greatnotes.core.display.ExternalDisplayEngine
 import com.example.greatnotes.core.handwriting.LassoEngine
 import com.example.greatnotes.core.handwriting.SelectionFilter
 import com.example.greatnotes.core.handwriting.StrokeGeometry
+import com.example.greatnotes.core.model.ContextualBottomBarMode
+import com.example.greatnotes.core.model.ContextualBottomBarStateMachine
 import com.example.greatnotes.core.model.EdgeDragDirection
+import com.example.greatnotes.core.model.ExternalDisplayMode
 import com.example.greatnotes.core.model.InkStroke
 import com.example.greatnotes.core.model.PageContentPayload
 import com.example.greatnotes.core.model.PageNavigationDirection
@@ -12,6 +16,7 @@ import com.example.greatnotes.core.model.Point2D
 import com.example.greatnotes.core.model.StrokePoint
 import com.example.greatnotes.core.model.StrokeToolType
 import com.example.greatnotes.core.model.ViewportState
+import com.example.greatnotes.core.rendering.PageLayoutMode
 import com.example.greatnotes.core.rendering.PageNavigationEngine
 import com.example.greatnotes.core.rendering.ViewportController
 import com.example.greatnotes.feature.workspace.EdgeDragMath
@@ -26,13 +31,127 @@ class PageNavigationAndScrollingUnitTest {
   private val pageW = PaperSize.A4.portraitWidthPt // 595f
   private val pageH = PaperSize.A4.portraitHeightPt // 842f
 
-  // 1. Navigate from Page 1 to an existing Page 2 without creating duplicates
+  // 1. Zoom-dependent page layout mode switching at exact 100% / 101% threshold
+  @Test
+  fun zoomDependentLayoutMode_switchesAtExact100To101Threshold() {
+    val viewW = 1080f
+    val viewH = 1920f
+    val fitScale = PageNavigationEngine.computeFitToPageScale(viewW, viewH, pageW, pageH)
+
+    assertEquals(100, PageNavigationEngine.computeZoomPercent(fitScale, fitScale))
+    assertEquals(
+      PageLayoutMode.SINGLE_PAGE,
+      PageNavigationEngine.resolvePageLayoutMode(fitScale * 0.50f, viewW, viewH, pageW, pageH),
+    )
+    assertEquals(
+      PageLayoutMode.SINGLE_PAGE,
+      PageNavigationEngine.resolvePageLayoutMode(fitScale, viewW, viewH, pageW, pageH),
+    )
+
+    assertEquals(101, PageNavigationEngine.computeZoomPercent(fitScale * 1.01f, fitScale))
+    assertEquals(
+      PageLayoutMode.CONTINUOUS_HORIZONTAL,
+      PageNavigationEngine.resolvePageLayoutMode(fitScale * 1.01f, viewW, viewH, pageW, pageH),
+    )
+    assertEquals(
+      PageLayoutMode.CONTINUOUS_HORIZONTAL,
+      PageNavigationEngine.resolvePageLayoutMode(fitScale * 1.75f, viewW, viewH, pageW, pageH),
+    )
+  }
+
+  // 2. Single Page Mode (<= 100%): centered single page, horizontal swipes only, no continuous adjacent drag
+  @Test
+  fun singlePageModeAt100PercentOrBelow_centersPageAndUsesHorizontalSwipeOnly() {
+    val totalPages = 4
+    val viewW = 1080f
+    val viewH = 1920f
+    val vpController = ViewportController().apply {
+      fitToPage(viewW, viewH, pageW, pageH)
+    }
+
+    val centered = PageNavigationEngine.computeCenteredSinglePageViewport(
+      scale = vpController.state.scale,
+      viewWidthPx = viewW,
+      viewHeightPx = viewH,
+      pageWidthPt = pageW,
+      pageHeightPt = pageH,
+    )
+    assertEquals((viewW - pageW * vpController.state.scale) * 0.5f, centered.offsetX, 0.01f)
+    assertEquals((viewH - pageH * vpController.state.scale) * 0.5f, centered.offsetY, 0.01f)
+
+    // Continuous drag at 100% in Single Page Mode must NOT silently switch pages mid-drag
+    val scrollRes = PageNavigationEngine.applyScrollDelta(
+      currentViewport = centered,
+      dxPx = -320f,
+      dyPx = 0f,
+      viewWidthPx = viewW,
+      viewHeightPx = viewH,
+      pageWidthPt = pageW,
+      pageHeightPt = pageH,
+      activePageIndex = 1,
+      totalPageCount = totalPages,
+      direction = PageNavigationDirection.HORIZONTAL,
+      isInfiniteCanvas = false,
+    )
+    assertFalse(scrollRes.pageChanged)
+    assertEquals(1, scrollRes.activePageIndex)
+
+    // Horizontal swipe navigates to next/previous existing page; vertical swipe does NOT switch pages
+    val startState = PageNavigationEngine.captureGestureStartBoundaryState(
+      activePageIndex = 1,
+      totalPageCount = totalPages,
+      viewport = centered,
+      viewWidthPx = viewW,
+      viewHeightPx = viewH,
+      pageWidthPt = pageW,
+      pageHeightPt = pageH,
+    )
+    val swipeNext = PageNavigationEngine.detectQuickPageSwipe(
+      activePageIndex = 1,
+      totalPageCount = totalPages,
+      direction = PageNavigationDirection.HORIZONTAL,
+      didNavigateDuringGesture = false,
+      didScaleDuringGesture = false,
+      startState = startState,
+      totalDxPx = -220f,
+      totalDyPx = -12f,
+      density = 2f,
+    )
+    assertEquals(1, swipeNext)
+
+    val swipePrev = PageNavigationEngine.detectQuickPageSwipe(
+      activePageIndex = 1,
+      totalPageCount = totalPages,
+      direction = PageNavigationDirection.HORIZONTAL,
+      didNavigateDuringGesture = false,
+      didScaleDuringGesture = false,
+      startState = startState,
+      totalDxPx = 220f,
+      totalDyPx = 8f,
+      density = 2f,
+    )
+    assertEquals(-1, swipePrev)
+
+    val verticalSwipe = PageNavigationEngine.detectQuickPageSwipe(
+      activePageIndex = 1,
+      totalPageCount = totalPages,
+      direction = PageNavigationDirection.VERTICAL,
+      didNavigateDuringGesture = false,
+      didScaleDuringGesture = false,
+      startState = startState,
+      totalDxPx = 0f,
+      totalDyPx = -300f,
+      density = 2f,
+    )
+    assertEquals(0, verticalSwipe)
+  }
+
+  // 3. Navigate from Page 1 to an existing Page 2 without creating duplicates
   @Test
   fun navigateFromPage1ToExistingPage2_neverCreatesDuplicatePage_andDisplaysExistingPage2() {
     val totalPages = 2
     val activePageIndex = 0 // On Page 1 while Page 2 already exists
 
-    // Edge-drag page creation must be strictly disabled on Page 1 when Page 2 exists
     assertFalse(
       PageNavigationEngine.canCreatePageByEdgeDrag(
         activePageIndex = activePageIndex,
@@ -96,7 +215,7 @@ class PageNavigationAndScrollingUnitTest {
     assertEquals(EdgeDragDirection.NONE, evalDragRight.direction)
     assertFalse(evalDragRight.shouldCommit)
 
-    // Quick swipe or continuous scroll from Page 1 moves directly to existing Page 2 (index 1)
+    // Quick swipe from Page 1 moves directly to existing Page 2 (index 1)
     val swipeDelta = PageNavigationEngine.detectQuickPageSwipe(
       activePageIndex = activePageIndex,
       totalPageCount = totalPages,
@@ -112,26 +231,52 @@ class PageNavigationAndScrollingUnitTest {
     assertEquals(1, activePageIndex + swipeDelta)
   }
 
-  // 2 & 3. Continuous scroll through multiple existing pages (1 -> 2 -> 3 -> 4) and back (4 -> 3 -> 2 -> 1)
+  // 4. Continuous Pages Mode (>= 101%): seamless horizontal scrolling forward/backward & NO vertical page scrolling
   @Test
-  fun continuousScroll_forwardAndBackwardAcrossMultiplePages_isSeamlessWithZeroJump() {
+  fun continuousPagesModeAt101PercentOrAbove_scrollsHorizontallyForwardAndBackwardWithNoVerticalPageScrolling() {
     val totalPages = 4
     val viewW = 1200f
     val viewH = 1600f
-    val vpController = ViewportController().apply {
-      fitToPage(viewW, viewH, pageW, pageH)
-    }
+    val fitScale = PageNavigationEngine.computeFitToPageScale(viewW, viewH, pageW, pageH)
+    val zoomedScale = fitScale * 1.45f // 145% -> CONTINUOUS_HORIZONTAL
+
+    assertEquals(
+      PageLayoutMode.CONTINUOUS_HORIZONTAL,
+      PageNavigationEngine.resolvePageLayoutMode(zoomedScale, viewW, viewH, pageW, pageH),
+    )
 
     var currentIndex = 0
-    var currentVp = vpController.state
-    val initialScale = currentVp.scale
-    val initialOffsetY = currentVp.offsetY
+    val customVerticalReadingOffsetY = -180f
+    var currentVp = ViewportState(
+      scale = zoomedScale,
+      offsetX = 0f,
+      offsetY = customVerticalReadingOffsetY,
+    )
 
-    // Scroll continuously forward from Page 1 (index 0) through Page 2, Page 3, to Page 4 (index 3)
-    for (step in 1..60) {
+    // Vertical drag MUST NOT transition pages in Continuous Pages Mode (vertical page scrolling disabled!)
+    for (step in 1..25) {
+      val vRes = PageNavigationEngine.applyScrollDelta(
+        currentViewport = currentVp,
+        dxPx = 0f,
+        dyPx = -140f,
+        viewWidthPx = viewW,
+        viewHeightPx = viewH,
+        pageWidthPt = pageW,
+        pageHeightPt = pageH,
+        activePageIndex = currentIndex,
+        totalPageCount = totalPages,
+        direction = PageNavigationDirection.VERTICAL,
+        isInfiniteCanvas = false,
+      )
+      assertFalse(vRes.pageChanged)
+      assertEquals(0, vRes.activePageIndex)
+    }
+
+    // Scroll continuously horizontally forward from Page 1 (index 0) -> Page 2 -> Page 3 -> Page 4 (index 3)
+    for (step in 1..120) {
       val res = PageNavigationEngine.applyScrollDelta(
         currentViewport = currentVp,
-        dxPx = -85f,
+        dxPx = -95f,
         dyPx = 0f,
         viewWidthPx = viewW,
         viewHeightPx = viewH,
@@ -144,19 +289,16 @@ class PageNavigationAndScrollingUnitTest {
       )
       currentVp = res.viewport
       currentIndex = res.activePageIndex
-      // Zoom scale and orthogonal Y position must remain preserved throughout
-      assertEquals(initialScale, currentVp.scale, 0.0001f)
-      assertEquals(initialOffsetY, currentVp.offsetY, 0.0001f)
+      assertEquals(zoomedScale, currentVp.scale, 0.0001f)
+      assertEquals(customVerticalReadingOffsetY, currentVp.offsetY, 0.0001f)
     }
-
-    // Reached final existing page (Page 4, index 3) without exceeding totalPages
     assertEquals(3, currentIndex)
 
-    // Now scroll continuously backward from Page 4 (index 3) all the way back to Page 1 (index 0)
-    for (step in 1..65) {
+    // Scroll continuously horizontally backward from Page 4 (index 3) -> Page 3 -> Page 2 -> Page 1 (index 0)
+    for (step in 1..130) {
       val res = PageNavigationEngine.applyScrollDelta(
         currentViewport = currentVp,
-        dxPx = 85f,
+        dxPx = 95f,
         dyPx = 0f,
         viewWidthPx = viewW,
         viewHeightPx = viewH,
@@ -169,25 +311,62 @@ class PageNavigationAndScrollingUnitTest {
       )
       currentVp = res.viewport
       currentIndex = res.activePageIndex
-      assertEquals(initialScale, currentVp.scale, 0.0001f)
-      assertEquals(initialOffsetY, currentVp.offsetY, 0.0001f)
+      assertEquals(zoomedScale, currentVp.scale, 0.0001f)
+      assertEquals(customVerticalReadingOffsetY, currentVp.offsetY, 0.0001f)
     }
-
-    // Back at Page 1 (index 0) and clamped cleanly on settle
     assertEquals(0, currentIndex)
-    val settled = PageNavigationEngine.settleViewportToPageBounds(
-      currentViewport = currentVp,
+  }
+
+  // 5. Smooth automatic transition across 100% <-> 101% preserves current page and zoom focus
+  @Test
+  fun transitionAcross100To101Threshold_preservesCurrentPageAndZoomFocusWithoutJump() {
+    val viewW = 1080f
+    val viewH = 1920f
+    val fitScale = PageNavigationEngine.computeFitToPageScale(viewW, viewH, pageW, pageH)
+    val startCentered = PageNavigationEngine.computeCenteredSinglePageViewport(
+      scale = fitScale,
+      viewWidthPx = viewW,
+      viewHeightPx = viewH,
+      pageWidthPt = pageW,
+      pageHeightPt = pageH,
+    )
+
+    // Zoom in across 100% -> 140% around viewport center -> switches to CONTINUOUS_HORIZONTAL preserving focus
+    val vpController = ViewportController().apply { restore(startCentered) }
+    vpController.setScaleAround(fitScale * 1.40f, viewW * 0.5f, viewH * 0.5f)
+    val zoomedIn = PageNavigationEngine.adjustViewportAfterZoom(
+      newViewport = vpController.state,
       viewWidthPx = viewW,
       viewHeightPx = viewH,
       pageWidthPt = pageW,
       pageHeightPt = pageH,
       isInfiniteCanvas = false,
     )
-    val expectedCenterX = (viewW - pageW * initialScale) * 0.5f
-    assertEquals(expectedCenterX, settled.offsetX, 0.01f)
+    assertEquals(
+      PageLayoutMode.CONTINUOUS_HORIZONTAL,
+      PageNavigationEngine.resolvePageLayoutMode(zoomedIn.scale, viewW, viewH, pageW, pageH),
+    )
+    assertEquals(fitScale * 1.40f, zoomedIn.scale, 0.001f)
+
+    // Zoom back down to 100% -> automatically returns to centered SINGLE_PAGE mode
+    vpController.setScaleAround(fitScale, viewW * 0.5f, viewH * 0.5f)
+    val zoomedOutTo100 = PageNavigationEngine.adjustViewportAfterZoom(
+      newViewport = vpController.state,
+      viewWidthPx = viewW,
+      viewHeightPx = viewH,
+      pageWidthPt = pageW,
+      pageHeightPt = pageH,
+      isInfiniteCanvas = false,
+    )
+    assertEquals(
+      PageLayoutMode.SINGLE_PAGE,
+      PageNavigationEngine.resolvePageLayoutMode(zoomedOutTo100.scale, viewW, viewH, pageW, pageH),
+    )
+    assertEquals((viewW - pageW * fitScale) * 0.5f, zoomedOutTo100.offsetX, 0.05f)
+    assertEquals((viewH - pageH * fitScale) * 0.5f, zoomedOutTo100.offsetY, 0.05f)
   }
 
-  // 4. Reach the final page during a multi-page scroll without creating duplicates
+  // 6. Reach the final page during a multi-page scroll without creating duplicates
   @Test
   fun reachingFinalPageDuringScrollGesture_neverTriggersAccidentalPageCreation() {
     val totalPages = 3
@@ -197,7 +376,6 @@ class PageNavigationAndScrollingUnitTest {
       fitToPage(viewW, viewH, pageW, pageH)
     }
 
-    // Gesture starts on Page 2 (index 1) and scrolls into Page 3 (index 2, the final page)
     val startStateOnPage2 = PageNavigationEngine.captureGestureStartBoundaryState(
       activePageIndex = 1,
       totalPageCount = totalPages,
@@ -209,7 +387,6 @@ class PageNavigationAndScrollingUnitTest {
     )
     assertFalse(startStateOnPage2.startedOnFinalPage)
 
-    // Even after reaching activePageIndex = 2 during the same gesture, evaluateEdgeDragOverscroll must refuse to fire
     val evaluation = PageNavigationEngine.evaluateEdgeDragOverscroll(
       activePageIndex = 2,
       totalPageCount = totalPages,
@@ -227,9 +404,9 @@ class PageNavigationAndScrollingUnitTest {
     assertFalse(evaluation.shouldCommit)
   }
 
-  // 5. Intentionally create a new page on the final page using the designated edge gesture (Right and Down)
+  // 7. Intentionally create a new page on the final page using edge drag (Right & Down), cancel discards preview
   @Test
-  fun intentionalEdgeDragOnFinalPageBoundary_previewsAndCommitsNewPage() {
+  fun intentionalEdgeDragOnFinalPageBoundary_previewsAndCommitsOrCancelsCleanly() {
     val totalPages = 2
     val finalPageIndex = 1
     val viewW = 1080f
@@ -276,7 +453,7 @@ class PageNavigationAndScrollingUnitTest {
     assertEquals(EdgeDragDirection.NONE, smallPull.direction)
     assertFalse(smallPull.shouldCommit)
 
-    // Mid pull past dead zone -> shows RIGHT preview, not yet ready to commit
+    // Mid pull past dead zone -> shows RIGHT preview; releasing early cancels without creating a page
     val midPullRight = PageNavigationEngine.evaluateEdgeDragOverscroll(
       activePageIndex = finalPageIndex,
       totalPageCount = totalPages,
@@ -310,7 +487,24 @@ class PageNavigationAndScrollingUnitTest {
     assertTrue(fullPullRight.progress >= 1.0f)
     assertTrue(fullPullRight.shouldCommit)
 
-    // Full intentional pull beyond bottom boundary -> commits DOWN page creation
+    // When configured HORIZONTAL, pulling beyond bottom boundary MUST NOT trigger creation
+    val ignoredDownInHorizontal = PageNavigationEngine.evaluateEdgeDragOverscroll(
+      activePageIndex = finalPageIndex,
+      totalPageCount = totalPages,
+      isReadOnly = false,
+      isInfiniteCanvas = false,
+      didNavigateDuringGesture = false,
+      didScaleDuringGesture = false,
+      startState = startStateOnFinalPage,
+      totalDxPx = 0f,
+      totalDyPx = -300f,
+      density = 2f,
+      direction = PageNavigationDirection.HORIZONTAL,
+    )
+    assertEquals(EdgeDragDirection.NONE, ignoredDownInHorizontal.direction)
+    assertFalse(ignoredDownInHorizontal.shouldCommit)
+
+    // When configured VERTICAL, pulling beyond bottom boundary commits DOWN page creation
     val fullPullDown = PageNavigationEngine.evaluateEdgeDragOverscroll(
       activePageIndex = finalPageIndex,
       totalPageCount = totalPages,
@@ -322,12 +516,30 @@ class PageNavigationAndScrollingUnitTest {
       totalDxPx = 0f,
       totalDyPx = -300f,
       density = 2f,
+      direction = PageNavigationDirection.VERTICAL,
     )
     assertEquals(EdgeDragDirection.DOWN, fullPullDown.direction)
     assertTrue(fullPullDown.progress >= 1.0f)
     assertTrue(fullPullDown.shouldCommit)
 
-    // Dragging backward (rightward / downward) toward Page 1 on the final page MUST NOT trigger creation
+    // When configured VERTICAL, pulling beyond right boundary MUST NOT trigger creation
+    val ignoredRightInVertical = PageNavigationEngine.evaluateEdgeDragOverscroll(
+      activePageIndex = finalPageIndex,
+      totalPageCount = totalPages,
+      isReadOnly = false,
+      isInfiniteCanvas = false,
+      didNavigateDuringGesture = false,
+      didScaleDuringGesture = false,
+      startState = startStateOnFinalPage,
+      totalDxPx = -300f,
+      totalDyPx = 0f,
+      density = 2f,
+      direction = PageNavigationDirection.VERTICAL,
+    )
+    assertEquals(EdgeDragDirection.NONE, ignoredRightInVertical.direction)
+    assertFalse(ignoredRightInVertical.shouldCommit)
+
+    // Dragging backward toward Page 1 on the final page MUST NOT trigger creation
     val backwardDrag = PageNavigationEngine.evaluateEdgeDragOverscroll(
       activePageIndex = finalPageIndex,
       totalPageCount = totalPages,
@@ -344,99 +556,81 @@ class PageNavigationAndScrollingUnitTest {
     assertFalse(backwardDrag.shouldCommit)
   }
 
-  // 6. Different zoom levels & screen orientations (Portrait & Landscape, Horizontal & Vertical)
+  // 8. Cast View follows Single Page (<=100%) vs Continuous Horizontal (>=101%) in Default mode,
+  // and strictly Single Page Mode in Locked mode regardless of host zoom.
   @Test
-  fun scrollingAcrossZoomLevelsAndOrientations_preservesZoomScaleAndOrthogonalCanvasPosition() {
-    val totalPages = 3
-    // 1. Portrait (1080 x 1920) with Vertical navigation at 2.4x deep zoom (page width 1428px > screen 1080px)
-    val portraitW = 1080f
-    val portraitH = 1920f
-    val deepZoomScale = 2.4f
-    val customHorizontalReadingOffsetX = -140f // User panned to a specific column while zoomed wider than screen
+  fun castViewLayoutMode_matchesZoomInDefaultMode_andAlwaysUsesSinglePageInLockedMode() {
+    val hostW = 1200f
+    val hostH = 1800f
+    val hostFit = PageNavigationEngine.computeFitToPageScale(hostW, hostH, pageW, pageH)
 
-    val minEndYPortrait = PageNavigationEngine.computeMinEndOffsetPx(portraitH, pageH, deepZoomScale)
-    var vp = ViewportState(
-      scale = deepZoomScale,
-      offsetX = customHorizontalReadingOffsetX,
-      offsetY = minEndYPortrait,
+    // Default mode at 100% -> Single Page Mode
+    val defaultAt100 = ExternalDisplayEngine.computePageTransform(
+      displayWidthPx = 1920f,
+      displayHeightPx = 1080f,
+      pageWidthPt = pageW,
+      pageHeightPt = pageH,
+      mode = ExternalDisplayMode.DEFAULT,
+      hostViewport = ViewportState(scale = hostFit, offsetX = 0f, offsetY = 0f),
+      hostCanvasWidthPx = hostW,
+      hostCanvasHeightPx = hostH,
     )
-    var pageIdx = 0
+    assertEquals(100, defaultAt100.zoomPercent)
+    assertEquals(PageLayoutMode.SINGLE_PAGE, defaultAt100.pageLayoutMode)
 
-    // Scroll down into Page 2 in Vertical mode
-    for (step in 1..20) {
-      val res = PageNavigationEngine.applyScrollDelta(
-        currentViewport = vp,
-        dxPx = 0f,
-        dyPx = -120f,
-        viewWidthPx = portraitW,
-        viewHeightPx = portraitH,
-        pageWidthPt = pageW,
-        pageHeightPt = pageH,
-        activePageIndex = pageIdx,
-        totalPageCount = totalPages,
-        direction = PageNavigationDirection.VERTICAL,
-        isInfiniteCanvas = false,
-      )
-      vp = res.viewport
-      pageIdx = res.activePageIndex
-      if (res.pageChanged) break
-    }
-
-    assertEquals(1, pageIdx)
-    // Zoom level (2.4x) and horizontal reading position (-140f) are strictly preserved!
-    assertEquals(deepZoomScale, vp.scale, 0.0001f)
-    assertEquals(customHorizontalReadingOffsetX, vp.offsetX, 0.0001f)
-
-    // 2. Landscape (1920 x 1080) with Horizontal navigation at 2.4x deep zoom (page height 1891.2px > screen 1080px)
-    val landscapeW = 1920f
-    val landscapeH = 1080f
-    val customVerticalReadingOffsetY = -220f
-    val minEndXLandscape = PageNavigationEngine.computeMinEndOffsetPx(landscapeW, pageW, deepZoomScale)
-    var landscapeVp = ViewportState(
-      scale = deepZoomScale,
-      offsetX = minEndXLandscape,
-      offsetY = customVerticalReadingOffsetY,
+    // Default mode at 150% -> Continuous Horizontal Pages Mode
+    val defaultAt150 = ExternalDisplayEngine.computePageTransform(
+      displayWidthPx = 1920f,
+      displayHeightPx = 1080f,
+      pageWidthPt = pageW,
+      pageHeightPt = pageH,
+      mode = ExternalDisplayMode.DEFAULT,
+      hostViewport = ViewportState(scale = hostFit * 1.50f, offsetX = -120f, offsetY = -80f),
+      hostCanvasWidthPx = hostW,
+      hostCanvasHeightPx = hostH,
     )
-    var landscapePageIdx = 0
-    for (step in 1..20) {
-      val res = PageNavigationEngine.applyScrollDelta(
-        currentViewport = landscapeVp,
-        dxPx = -120f,
-        dyPx = 0f,
-        viewWidthPx = landscapeW,
-        viewHeightPx = landscapeH,
-        pageWidthPt = pageW,
-        pageHeightPt = pageH,
-        activePageIndex = landscapePageIdx,
-        totalPageCount = totalPages,
-        direction = PageNavigationDirection.HORIZONTAL,
-        isInfiniteCanvas = false,
-      )
-      landscapeVp = res.viewport
-      landscapePageIdx = res.activePageIndex
-      if (res.pageChanged) break
-    }
-    assertEquals(1, landscapePageIdx)
-    assertEquals(deepZoomScale, landscapeVp.scale, 0.0001f)
-    assertEquals(customVerticalReadingOffsetY, landscapeVp.offsetY, 0.0001f)
+    assertEquals(150, defaultAt150.zoomPercent)
+    assertEquals(PageLayoutMode.CONTINUOUS_HORIZONTAL, defaultAt150.pageLayoutMode)
 
-    // 3. Also verify computeAlignedViewportForPageChange preserves zoom and orthogonal offset
-    val alignedNext = PageNavigationEngine.computeAlignedViewportForPageChange(
-      currentViewport = vp,
-      viewWidthPx = portraitW,
-      viewHeightPx = portraitH,
-      targetPageWidthPt = pageW,
-      targetPageHeightPt = pageH,
-      direction = PageNavigationDirection.VERTICAL,
-      goingForward = true,
+    // Locked mode with host zoomed to 250% -> ALWAYS 100% Single Page Mode
+    val lockedAtHost250 = ExternalDisplayEngine.computePageTransform(
+      displayWidthPx = 1920f,
+      displayHeightPx = 1080f,
+      pageWidthPt = pageW,
+      pageHeightPt = pageH,
+      mode = ExternalDisplayMode.LOCKED,
+      hostViewport = ViewportState(scale = hostFit * 2.50f, offsetX = -320f, offsetY = -200f),
+      hostCanvasWidthPx = hostW,
+      hostCanvasHeightPx = hostH,
     )
-    assertEquals(deepZoomScale, alignedNext.scale, 0.0001f)
-    assertEquals(customHorizontalReadingOffsetX, alignedNext.offsetX, 0.0001f)
+    assertTrue(lockedAtHost250.isLockedTo100Percent)
+    assertEquals(100, lockedAtHost250.zoomPercent)
+    assertEquals(PageLayoutMode.SINGLE_PAGE, lockedAtHost250.pageLayoutMode)
   }
 
-  // 7. Verify handwriting and lasso operations remain unaffected
+  // 9. Contextual Bottom Bar mode isolation & inactivity auto-hide timer
   @Test
-  fun handwritingAndLassoOperations_remainUnaffectedByScrollingEnhancements() {
+  fun contextualBottomBar_zoomInteractionActivatesZoomModeOnly_andAutoHideTimerResetsOnInteraction() {
+    val machine = ContextualBottomBarStateMachine(autoHideDelayMs = 3000L)
+    assertEquals(ContextualBottomBarMode.HIDDEN, machine.mode)
+
+    // Zoom interaction activates ZOOM mode (never PAGE_NAVIGATION)
+    assertEquals(ContextualBottomBarMode.ZOOM, machine.onZoomInteraction(1000L))
+    // Undo/Redo preserves ZOOM mode and resets inactivity timer
+    assertEquals(ContextualBottomBarMode.ZOOM, machine.onUndoRedoInteraction(3200L))
+    assertEquals(ContextualBottomBarMode.ZOOM, machine.evaluateTimeout(5500L))
+    // After 3000ms of inactivity since 3200L -> hides automatically
+    assertEquals(ContextualBottomBarMode.HIDDEN, machine.evaluateTimeout(6250L))
+
+    // Page navigation interaction activates PAGE_NAVIGATION mode
+    assertEquals(ContextualBottomBarMode.PAGE_NAVIGATION, machine.onPageNavigationInteraction(7000L))
+    assertEquals(ContextualBottomBarMode.PAGE_NAVIGATION, machine.evaluateTimeout(9500L))
+    assertEquals(ContextualBottomBarMode.HIDDEN, machine.evaluateTimeout(10100L))
+  }
+
+  // 10. Verify handwriting and lasso operations remain unaffected
+  @Test
+  fun handwritingAndLassoOperations_remainUnaffectedByPageNavigationSystem() {
     val rawPoints = listOf(
       StrokePoint(80f, 120f, pressure = 0.5f),
       StrokePoint(120f, 130f, pressure = 0.6f),
@@ -460,7 +654,6 @@ class PageNavigationAndScrollingUnitTest {
       strokes = listOf(stroke),
     )
 
-    // Freeform lasso around the handwriting stroke selects and translates it accurately
     val lassoPolygon = listOf(
       Point2D(60f, 100f),
       Point2D(240f, 100f),

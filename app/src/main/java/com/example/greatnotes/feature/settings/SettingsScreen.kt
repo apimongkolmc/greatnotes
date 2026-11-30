@@ -59,6 +59,7 @@ import com.example.greatnotes.core.model.ToolbarDockPosition
 import com.example.greatnotes.core.storage.GreatnotesSettings
 import com.example.greatnotes.core.storage.SettingsRepository
 import com.example.ui.theme.AppThemeMode
+import com.example.ui.theme.MaterialDesignStyle
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -163,7 +164,30 @@ fun SettingsScreen(
           }
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Spacer(modifier = Modifier.height(4.dp))
+        Text("UI Design System (Android 7.0+ Supported)", style = MaterialTheme.typography.labelLarge)
+        Text(
+          text = settings.materialDesignStyle.subtitle,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          MaterialDesignStyle.entries.forEach { style ->
+            ExpressiveMorphingChip(
+              label = style.displayName,
+              selected = settings.materialDesignStyle == style,
+              onClick = { scope.launch { settingsRepository.setMaterialDesignStyle(style) } },
+              modifier = Modifier.testTag("design_style_chip_${style.name.lowercase()}"),
+            )
+          }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+          settings.materialDesignStyle == MaterialDesignStyle.MATERIAL_3_EXPRESSIVE
+        ) {
           SettingsSwitchRow(
             title = "Material You Dynamic Color",
             subtitle = "Adapt Greatnotes chrome accent colors to your system wallpaper.",
@@ -339,7 +363,7 @@ fun SettingsScreen(
             )
             Text(
               text = if (lockScreenAvailable) {
-                "Keep the shared display frozen on the last rendered Greatnotes frame with a right-side FROZEN indicator when Greatnotes enters the background or you leave the editor."
+                "Keep the shared display frozen on the last rendered Greatnotes frame (showing a redesigned bottom-right \"Freezing\" badge) when Greatnotes enters the background or you leave the editor."
               } else {
                 "Not available in Duplicate mode (Duplicate mode mirrors the entire device screen)."
               },
@@ -359,8 +383,45 @@ fun SettingsScreen(
           )
         }
 
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+              text = "Horizontal Casting",
+              style = MaterialTheme.typography.titleSmall,
+              color = if (lockScreenAvailable) {
+                MaterialTheme.colorScheme.onSurface
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+            )
+            Text(
+              text = if (lockScreenAvailable) {
+                "When casting in Default or Locked mode, rotate your phone horizontally (mirroring your screen with a -90° loading indicator while confirming horizontal mode up to 8 times), start Screen Sharing with a Document Loading Screen, unlock back to portrait after 1s, and load your notes."
+              } else {
+                "Not available in Duplicate mode. Turn off to cast naturally in portrait or landscape."
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = lockScreenAvailable && settings.horizontalCastingEnabled,
+            onCheckedChange = { enabled ->
+              if (lockScreenAvailable) {
+                scope.launch { settingsRepository.setHorizontalCastingEnabled(enabled) }
+              }
+            },
+            enabled = lockScreenAvailable,
+            modifier = Modifier.testTag("settings_horizontal_casting_switch"),
+          )
+        }
+
         Text(
-          text = "Cast View activates automatically when an external display or app screen share (\"${ExternalDisplayEngine.APP_SCREEN_SHARING_STATUS_NAME}\") connects. Preferred output: ${ExternalDisplayEngine.DEFAULT_PREFERRED_WIDTH} × ${ExternalDisplayEngine.DEFAULT_PREFERRED_HEIGHT} (16:9 Full HD), adapting to receiver capabilities without stretching.",
+          text = "Cast View supports both Portrait and Landscape displays automatically when an external display or app screen share (\"${ExternalDisplayEngine.APP_SCREEN_SHARING_STATUS_NAME}\") connects, adapting to receiver dimensions without stretching.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -404,9 +465,9 @@ fun SettingsScreen(
       }
     }
 
-    // 3. Default Documents
+    // 3. Default Notes
     item {
-      SettingsSectionCard(title = "Default New Notebook Settings") {
+      SettingsSectionCard(title = "Default New Note Settings") {
         Text("Default Paper Template", style = MaterialTheme.typography.labelLarge)
         Row(
           modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -458,7 +519,7 @@ fun SettingsScreen(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Local Document Storage", style = MaterialTheme.typography.titleSmall)
+            Text("Local Notes Storage", style = MaterialTheme.typography.titleSmall)
             Text(
               text = "Atomic crash-safe on-device storage (100% offline-first, no account required).",
               style = MaterialTheme.typography.bodySmall,
@@ -549,7 +610,7 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-          text = "Greatnotes v1.0.0-prev5 • Offline-first local mode active (all notebooks, audio, and study data remain privately on your device).",
+          text = "Greatnotes v1.0.0 • Offline-first local mode active (all notebooks, audio, and study data remain privately on your device).",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">Greatnotes</string>
-    <string name="nav_documents">Documents</string>
+    <string name="nav_documents">Notes</string>
+    <string name="nav_notes">Notes</string>
     <string name="nav_favorites">Favorites</string>
     <string name="nav_recent">Recent</string>
     <string name="nav_shared">Shared</string>

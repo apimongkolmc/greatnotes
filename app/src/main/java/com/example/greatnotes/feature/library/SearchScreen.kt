@@ -129,7 +129,7 @@ fun SearchScreen(
         if (uiState.searchMatchingDocs.isNotEmpty()) {
           item {
             Text(
-              text = "Matching Documents",
+              text = "Matching Notes",
               style = MaterialTheme.typography.titleMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               modifier = Modifier.padding(top = 6.dp),

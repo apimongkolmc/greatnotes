@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,7 +48,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.example.greatnotes.core.model.EdgeDragDirection
+import com.example.greatnotes.core.model.PageNavigationDirection
 import kotlin.math.abs
 
 /**
@@ -89,130 +92,138 @@ fun BoxScope.EdgeDragPageHandles(
   enabled: Boolean,
   onProgressChanged: (EdgeDragDirection, Float) -> Unit,
   onCommitCreate: (EdgeDragDirection) -> Unit,
+  activePageIndex: Int = 0,
+  totalPageCount: Int = 1,
+  pageNavigationDirection: PageNavigationDirection = PageNavigationDirection.HORIZONTAL,
 ) {
   if (!enabled) return
   val density = LocalDensity.current
   val thresholdPx = with(density) { EdgeDragMath.DEFAULT_THRESHOLD_DP.dp.toPx() }
   val deadZonePx = with(density) { 14.dp.toPx() }
 
-  // Right-edge drag zone -> Create page to the right (only on final page)
-  var rightDragAccum by remember { mutableFloatStateOf(0f) }
-  var rightCommittedInGesture by remember { androidx.compose.runtime.mutableStateOf(false) }
-  Box(
-    contentAlignment = Alignment.CenterEnd,
-    modifier = Modifier
-      .align(Alignment.CenterEnd)
-      .width(24.dp)
-      .height(124.dp)
-      .semantics { contentDescription = "Drag right edge to create a new page to the right" }
-      .testTag("edge_drag_right_zone")
-      .pointerInput(enabled) {
-        detectHorizontalDragGestures(
-          onDragStart = {
-            rightDragAccum = 0f
-            rightCommittedInGesture = false
-          },
-          onHorizontalDrag = { change, dragAmount ->
-            change.consume()
-            rightDragAccum += dragAmount
-            val effectiveDrag = (abs(rightDragAccum) - deadZonePx).coerceAtLeast(0f)
-            val progress = EdgeDragMath.computeProgress(effectiveDrag, thresholdPx)
-            onProgressChanged(EdgeDragDirection.RIGHT, progress)
-          },
-          onDragEnd = {
-            val effectiveDrag = (abs(rightDragAccum) - deadZonePx).coerceAtLeast(0f)
-            val progress = EdgeDragMath.computeProgress(effectiveDrag, thresholdPx)
-            rightDragAccum = 0f
-            onProgressChanged(EdgeDragDirection.NONE, 0f)
-            if (!rightCommittedInGesture && EdgeDragMath.shouldCommit(progress)) {
-              rightCommittedInGesture = true
-              onCommitCreate(EdgeDragDirection.RIGHT)
-            }
-          },
-          onDragCancel = {
-            rightDragAccum = 0f
-            rightCommittedInGesture = false
-            onProgressChanged(EdgeDragDirection.NONE, 0f)
-          },
-        )
-      },
-  ) {
-    Surface(
-      shape = RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp),
-      color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-      border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+  if (pageNavigationDirection == PageNavigationDirection.HORIZONTAL) {
+    // Right-edge drag zone -> Create page to the right (only on final page when configured HORIZONTAL)
+    var rightDragAccum by remember(activePageIndex, totalPageCount) { mutableFloatStateOf(0f) }
+    var rightCommittedInGesture by remember(activePageIndex, totalPageCount) { androidx.compose.runtime.mutableStateOf(false) }
+    Box(
+      contentAlignment = Alignment.CenterEnd,
       modifier = Modifier
-        .width(18.dp)
-        .height(58.dp),
+        .align(Alignment.CenterEnd)
+        .zIndex(2f)
+        .width(24.dp)
+        .height(124.dp)
+        .semantics { contentDescription = "Swipe right edge to create a new page" }
+        .testTag("edge_drag_right_zone")
+        .pointerInput(enabled, activePageIndex, totalPageCount, pageNavigationDirection) {
+          detectHorizontalDragGestures(
+            onDragStart = {
+              rightDragAccum = 0f
+              rightCommittedInGesture = false
+            },
+            onHorizontalDrag = { change, dragAmount ->
+              change.consume()
+              rightDragAccum += dragAmount
+              val effectiveDrag = (abs(rightDragAccum) - deadZonePx).coerceAtLeast(0f)
+              val progress = EdgeDragMath.computeProgress(effectiveDrag, thresholdPx)
+              onProgressChanged(EdgeDragDirection.RIGHT, progress)
+            },
+            onDragEnd = {
+              val effectiveDrag = (abs(rightDragAccum) - deadZonePx).coerceAtLeast(0f)
+              val progress = EdgeDragMath.computeProgress(effectiveDrag, thresholdPx)
+              rightDragAccum = 0f
+              onProgressChanged(EdgeDragDirection.NONE, 0f)
+              if (!rightCommittedInGesture && EdgeDragMath.shouldCommit(progress)) {
+                rightCommittedInGesture = true
+                onCommitCreate(EdgeDragDirection.RIGHT)
+              }
+            },
+            onDragCancel = {
+              rightDragAccum = 0f
+              rightCommittedInGesture = false
+              onProgressChanged(EdgeDragDirection.NONE, 0f)
+            },
+          )
+        },
     ) {
-      Box(contentAlignment = Alignment.Center) {
-        Icon(
-          imageVector = Icons.Rounded.Add,
-          contentDescription = null,
-          tint = MaterialTheme.colorScheme.onPrimaryContainer,
-          modifier = Modifier.size(14.dp),
-        )
+      Surface(
+        shape = RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier
+          .width(18.dp)
+          .height(58.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = Icons.Rounded.Add,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.size(14.dp),
+          )
+        }
       }
     }
-  }
-
-  // Bottom-edge drag zone -> Create page below (only on final page)
-  var downDragAccum by remember { mutableFloatStateOf(0f) }
-  var downCommittedInGesture by remember { androidx.compose.runtime.mutableStateOf(false) }
-  Box(
-    contentAlignment = Alignment.BottomCenter,
-    modifier = Modifier
-      .align(Alignment.BottomCenter)
-      .width(124.dp)
-      .height(24.dp)
-      .semantics { contentDescription = "Drag bottom edge to create a new page below" }
-      .testTag("edge_drag_bottom_zone")
-      .pointerInput(enabled) {
-        detectVerticalDragGestures(
-          onDragStart = {
-            downDragAccum = 0f
-            downCommittedInGesture = false
-          },
-          onVerticalDrag = { change, dragAmount ->
-            change.consume()
-            downDragAccum += dragAmount
-            val effectiveDrag = (abs(downDragAccum) - deadZonePx).coerceAtLeast(0f)
-            val progress = EdgeDragMath.computeProgress(effectiveDrag, thresholdPx)
-            onProgressChanged(EdgeDragDirection.DOWN, progress)
-          },
-          onDragEnd = {
-            val effectiveDrag = (abs(downDragAccum) - deadZonePx).coerceAtLeast(0f)
-            val progress = EdgeDragMath.computeProgress(effectiveDrag, thresholdPx)
-            downDragAccum = 0f
-            onProgressChanged(EdgeDragDirection.NONE, 0f)
-            if (!downCommittedInGesture && EdgeDragMath.shouldCommit(progress)) {
-              downCommittedInGesture = true
-              onCommitCreate(EdgeDragDirection.DOWN)
-            }
-          },
-          onDragCancel = {
-            downDragAccum = 0f
-            downCommittedInGesture = false
-            onProgressChanged(EdgeDragDirection.NONE, 0f)
-          },
-        )
-      },
-  ) {
-    Surface(
-      shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
-      color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-      border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+  } else {
+    // Bottom-edge drag zone -> Create page below (only on final page when configured VERTICAL)
+    var downDragAccum by remember(activePageIndex, totalPageCount) { mutableFloatStateOf(0f) }
+    var downCommittedInGesture by remember(activePageIndex, totalPageCount) { androidx.compose.runtime.mutableStateOf(false) }
+    Box(
+      contentAlignment = Alignment.BottomCenter,
       modifier = Modifier
-        .width(58.dp)
-        .height(18.dp),
+        .align(Alignment.BottomCenter)
+        .zIndex(2f)
+        .navigationBarsPadding()
+        .width(124.dp)
+        .height(24.dp)
+        .semantics { contentDescription = "Swipe bottom edge to create a new page below" }
+        .testTag("edge_drag_bottom_zone")
+        .pointerInput(enabled, activePageIndex, totalPageCount, pageNavigationDirection) {
+          detectVerticalDragGestures(
+            onDragStart = {
+              downDragAccum = 0f
+              downCommittedInGesture = false
+            },
+            onVerticalDrag = { change, dragAmount ->
+              change.consume()
+              downDragAccum += dragAmount
+              val effectiveDrag = (abs(downDragAccum) - deadZonePx).coerceAtLeast(0f)
+              val progress = EdgeDragMath.computeProgress(effectiveDrag, thresholdPx)
+              onProgressChanged(EdgeDragDirection.DOWN, progress)
+            },
+            onDragEnd = {
+              val effectiveDrag = (abs(downDragAccum) - deadZonePx).coerceAtLeast(0f)
+              val progress = EdgeDragMath.computeProgress(effectiveDrag, thresholdPx)
+              downDragAccum = 0f
+              onProgressChanged(EdgeDragDirection.NONE, 0f)
+              if (!downCommittedInGesture && EdgeDragMath.shouldCommit(progress)) {
+                downCommittedInGesture = true
+                onCommitCreate(EdgeDragDirection.DOWN)
+              }
+            },
+            onDragCancel = {
+              downDragAccum = 0f
+              downCommittedInGesture = false
+              onProgressChanged(EdgeDragDirection.NONE, 0f)
+            },
+          )
+        },
     ) {
-      Box(contentAlignment = Alignment.Center) {
-        Icon(
-          imageVector = Icons.Rounded.Add,
-          contentDescription = null,
-          tint = MaterialTheme.colorScheme.onPrimaryContainer,
-          modifier = Modifier.size(14.dp),
-        )
+      Surface(
+        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier
+          .width(58.dp)
+          .height(18.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = Icons.Rounded.Add,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.size(14.dp),
+          )
+        }
       }
     }
   }
@@ -313,7 +324,7 @@ fun BoxScope.EdgeDragNewPagePreview(
           }
 
           Text(
-            text = if (readyToCommit) "Release to add\nPage $nextPageNumber" else "Drag right for\nPage $nextPageNumber",
+            text = if (readyToCommit) "Release your fingers\nto add Page $nextPageNumber" else "Swipe right for\nPage $nextPageNumber",
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
             color = if (readyToCommit) {
               MaterialTheme.colorScheme.onPrimaryContainer
@@ -359,7 +370,7 @@ fun BoxScope.EdgeDragNewPagePreview(
 
           Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-              text = if (readyToCommit) "Release to create Page $nextPageNumber" else "Drag down for Page $nextPageNumber",
+              text = if (readyToCommit) "Release your fingers to add Page $nextPageNumber" else "Swipe down for Page $nextPageNumber",
               style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
               color = if (readyToCommit) {
                 MaterialTheme.colorScheme.onPrimaryContainer
@@ -368,7 +379,7 @@ fun BoxScope.EdgeDragNewPagePreview(
               },
             )
             Text(
-              text = "Inserts a new page below",
+              text = if (readyToCommit) "New page ready below" else "Keep swiping to add page below",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

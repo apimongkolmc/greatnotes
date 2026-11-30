@@ -396,7 +396,7 @@ fun DeleteFolderConfirmDialog(
         ) {
           Checkbox(checked = trashDocs, onCheckedChange = { trashDocs = it })
           Text(
-            text = "Also move contained documents to Trash (otherwise they move safely to parent folder)",
+            text = "Also move contained notes to Trash (otherwise they move safely to parent folder)",
             style = MaterialTheme.typography.bodySmall,
           )
         }

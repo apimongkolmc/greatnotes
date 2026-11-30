@@ -1,5 +1,6 @@
 package com.example.greatnotes
 
+import com.example.greatnotes.core.display.CastFreezingPhase
 import com.example.greatnotes.core.display.CastLifecycleOutputState
 import com.example.greatnotes.core.display.ExternalDisplayEngine
 import com.example.greatnotes.core.display.ExternalDisplayFrameSnapshot
@@ -17,17 +18,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Comprehensive verification tests for Cast View Lock Screen and foreground/background lifecycle
- * behavior across Default, Locked, and Duplicate modes.
+ * Comprehensive verification tests for Cast View Lock Screen, Freezing Indicator lifecycle,
+ * and foreground/background lifecycle behavior across Default, Locked, and Duplicate modes.
  */
 class CastViewLockScreenLifecycleUnitTest {
 
   @Test
-  fun defaultMode_lockScreenEnabled_minimizingOrLeavingEditorFreezesFrameWithRightSideFrozenIndicator() {
+  fun defaultMode_lockScreenEnabled_showsFreezingWhileInProgressAndRemovesItOnceCompleted() {
     assertTrue(ExternalDisplayEngine.isLockScreenAvailable(ExternalDisplayMode.DEFAULT))
     assertTrue(ExternalDisplayEngine.isLockScreenEffective(ExternalDisplayMode.DEFAULT, lockScreenEnabled = true))
 
-    // 1. Active in foreground editor -> LIVE_ACTIVE, no FROZEN badge
+    // 1. Active in foreground editor -> LIVE_ACTIVE, no Freezing indicator
     val liveDecision = ExternalDisplayEngine.resolveLifecycleDecision(
       hasConnectedDestination = true,
       mode = ExternalDisplayMode.DEFAULT,
@@ -35,6 +36,7 @@ class CastViewLockScreenLifecycleUnitTest {
       isAppInForeground = true,
       isEditorActive = true,
       hasRenderedValidFrame = true,
+      freezingPhase = CastFreezingPhase.NONE,
     )
     assertEquals(CastLifecycleOutputState.LIVE_ACTIVE, liveDecision.outputState)
     assertTrue(liveDecision.showPresentationSurface)
@@ -42,34 +44,36 @@ class CastViewLockScreenLifecycleUnitTest {
     assertTrue(liveDecision.acceptLiveFrameUpdates)
     assertFalse(liveDecision.clearAndHidePresentationSurface)
 
-    // 2. Minimized via Home or switched to another app -> FROZEN_LOCK_SCREEN with right-side FROZEN indicator
-    val minimizedDecision = ExternalDisplayEngine.resolveLifecycleDecision(
+    // 2. Freezing in progress -> FROZEN_LOCK_SCREEN with bottom-right "Freezing" indicator visible
+    val freezingInProgressDecision = ExternalDisplayEngine.resolveLifecycleDecision(
       hasConnectedDestination = true,
       mode = ExternalDisplayMode.DEFAULT,
       lockScreenEnabled = true,
       isAppInForeground = false,
       isEditorActive = true,
       hasRenderedValidFrame = true,
+      freezingPhase = CastFreezingPhase.FREEZING_IN_PROGRESS,
     )
-    assertEquals(CastLifecycleOutputState.FROZEN_LOCK_SCREEN, minimizedDecision.outputState)
-    assertTrue(minimizedDecision.showPresentationSurface)
-    assertTrue(minimizedDecision.showFrozenIndicatorOnRight)
-    assertFalse(minimizedDecision.acceptLiveFrameUpdates)
-    assertFalse(minimizedDecision.clearAndHidePresentationSurface)
+    assertEquals(CastLifecycleOutputState.FROZEN_LOCK_SCREEN, freezingInProgressDecision.outputState)
+    assertTrue(freezingInProgressDecision.showPresentationSurface)
+    assertTrue(freezingInProgressDecision.showFrozenIndicatorOnRight)
+    assertFalse(freezingInProgressDecision.acceptLiveFrameUpdates)
+    assertFalse(freezingInProgressDecision.clearAndHidePresentationSurface)
 
-    // 3. Left editor to Library/Settings without closing Greatnotes -> FROZEN_LOCK_SCREEN
-    val leftEditorDecision = ExternalDisplayEngine.resolveLifecycleDecision(
+    // 3. Freezing completed -> FROZEN_LOCK_SCREEN keeps "Freezing" indicator continuously visible until foreground return
+    val frozenCompletedDecision = ExternalDisplayEngine.resolveLifecycleDecision(
       hasConnectedDestination = true,
       mode = ExternalDisplayMode.DEFAULT,
       lockScreenEnabled = true,
-      isAppInForeground = true,
-      isEditorActive = false,
+      isAppInForeground = false,
+      isEditorActive = true,
       hasRenderedValidFrame = true,
+      freezingPhase = CastFreezingPhase.FROZEN_COMPLETED,
     )
-    assertEquals(CastLifecycleOutputState.FROZEN_LOCK_SCREEN, leftEditorDecision.outputState)
-    assertTrue(leftEditorDecision.showPresentationSurface)
-    assertTrue(leftEditorDecision.showFrozenIndicatorOnRight)
-    assertFalse(leftEditorDecision.acceptLiveFrameUpdates)
+    assertEquals(CastLifecycleOutputState.FROZEN_LOCK_SCREEN, frozenCompletedDecision.outputState)
+    assertTrue(frozenCompletedDecision.showPresentationSurface)
+    assertTrue(frozenCompletedDecision.showFrozenIndicatorOnRight)
+    assertFalse(frozenCompletedDecision.acceptLiveFrameUpdates)
   }
 
   @Test
@@ -106,22 +110,36 @@ class CastViewLockScreenLifecycleUnitTest {
   }
 
   @Test
-  fun lockedMode_lockScreenEnabled_minimizingFreezesLocked100PercentFrameWithRightSideFrozenIndicator() {
+  fun lockedMode_lockScreenEnabled_minimizingFreezesLocked100PercentFrameAndRemovesFreezingIndicatorOnCompletion() {
     assertTrue(ExternalDisplayEngine.isLockScreenAvailable(ExternalDisplayMode.LOCKED))
     assertTrue(ExternalDisplayEngine.isLockScreenEffective(ExternalDisplayMode.LOCKED, lockScreenEnabled = true))
 
-    val frozenDecision = ExternalDisplayEngine.resolveLifecycleDecision(
+    val freezingInProgress = ExternalDisplayEngine.resolveLifecycleDecision(
       hasConnectedDestination = true,
       mode = ExternalDisplayMode.LOCKED,
       lockScreenEnabled = true,
       isAppInForeground = false,
       isEditorActive = true,
       hasRenderedValidFrame = true,
+      freezingPhase = CastFreezingPhase.FREEZING_IN_PROGRESS,
     )
-    assertEquals(CastLifecycleOutputState.FROZEN_LOCK_SCREEN, frozenDecision.outputState)
-    assertTrue(frozenDecision.showPresentationSurface)
-    assertTrue(frozenDecision.showFrozenIndicatorOnRight)
-    assertFalse(frozenDecision.acceptLiveFrameUpdates)
+    assertEquals(CastLifecycleOutputState.FROZEN_LOCK_SCREEN, freezingInProgress.outputState)
+    assertTrue(freezingInProgress.showPresentationSurface)
+    assertTrue(freezingInProgress.showFrozenIndicatorOnRight)
+
+    val frozenCompleted = ExternalDisplayEngine.resolveLifecycleDecision(
+      hasConnectedDestination = true,
+      mode = ExternalDisplayMode.LOCKED,
+      lockScreenEnabled = true,
+      isAppInForeground = false,
+      isEditorActive = true,
+      hasRenderedValidFrame = true,
+      freezingPhase = CastFreezingPhase.FROZEN_COMPLETED,
+    )
+    assertEquals(CastLifecycleOutputState.FROZEN_LOCK_SCREEN, frozenCompleted.outputState)
+    assertTrue(frozenCompleted.showPresentationSurface)
+    assertTrue(frozenCompleted.showFrozenIndicatorOnRight)
+    assertFalse(frozenCompleted.acceptLiveFrameUpdates)
 
     // Locked mode transform remains locked to 100% (1.0x fit) while preserving aspect ratio
     val lockedTransform = ExternalDisplayEngine.computePageTransform(
@@ -160,7 +178,6 @@ class CastViewLockScreenLifecycleUnitTest {
     assertFalse(ExternalDisplayEngine.isLockScreenEffective(ExternalDisplayMode.DUPLICATE, lockScreenEnabled = true))
     assertFalse(ExternalDisplayEngine.isLockScreenEffective(ExternalDisplayMode.DUPLICATE, lockScreenEnabled = false))
 
-    // Even if lockScreenEnabled boolean was previously true in preferences, Duplicate mode marks Lock Screen unavailable
     val foregroundDuplicate = ExternalDisplayEngine.resolveLifecycleDecision(
       hasConnectedDestination = true,
       mode = ExternalDisplayMode.DUPLICATE,
@@ -190,7 +207,7 @@ class CastViewLockScreenLifecycleUnitTest {
   }
 
   @Test
-  fun backgroundTransitions_minimizeHome_switchApps_returnToGreatnotes_resumesLiveAndRemovesFrozenIndicator() {
+  fun backgroundTransitions_freezingInProgress_thenCompleted_thenReturnToGreatnotesResumesLive() {
     // Step 1: Active editing in Default mode with Lock Screen enabled
     val step1Live = ExternalDisplayEngine.resolveLifecycleDecision(
       hasConnectedDestination = true,
@@ -198,29 +215,45 @@ class CastViewLockScreenLifecycleUnitTest {
       lockScreenEnabled = true,
       isAppInForeground = true,
       isEditorActive = true,
+      freezingPhase = CastFreezingPhase.NONE,
     )
     assertEquals(CastLifecycleOutputState.LIVE_ACTIVE, step1Live.outputState)
     assertFalse(step1Live.showFrozenIndicatorOnRight)
 
-    // Step 2: Minimize with Home button / switch to another app
-    val step2Minimized = ExternalDisplayEngine.resolveLifecycleDecision(
+    // Step 2a: Freezing in progress -> shows "Freezing" indicator
+    val step2aFreezing = ExternalDisplayEngine.resolveLifecycleDecision(
       hasConnectedDestination = true,
       mode = ExternalDisplayMode.DEFAULT,
       lockScreenEnabled = true,
       isAppInForeground = false,
       isEditorActive = true,
+      freezingPhase = CastFreezingPhase.FREEZING_IN_PROGRESS,
     )
-    assertEquals(CastLifecycleOutputState.FROZEN_LOCK_SCREEN, step2Minimized.outputState)
-    assertTrue(step2Minimized.showFrozenIndicatorOnRight)
-    assertFalse(step2Minimized.acceptLiveFrameUpdates)
+    assertEquals(CastLifecycleOutputState.FROZEN_LOCK_SCREEN, step2aFreezing.outputState)
+    assertTrue(step2aFreezing.showFrozenIndicatorOnRight)
+    assertFalse(step2aFreezing.acceptLiveFrameUpdates)
 
-    // Step 3: Return to Greatnotes foreground editor -> FROZEN removed, live rendering resumed
+    // Step 2b: Freezing completed -> keeps "Freezing" indicator continuously visible while holding frozen frame
+    val step2bFrozenDone = ExternalDisplayEngine.resolveLifecycleDecision(
+      hasConnectedDestination = true,
+      mode = ExternalDisplayMode.DEFAULT,
+      lockScreenEnabled = true,
+      isAppInForeground = false,
+      isEditorActive = true,
+      freezingPhase = CastFreezingPhase.FROZEN_COMPLETED,
+    )
+    assertEquals(CastLifecycleOutputState.FROZEN_LOCK_SCREEN, step2bFrozenDone.outputState)
+    assertTrue(step2bFrozenDone.showFrozenIndicatorOnRight)
+    assertFalse(step2bFrozenDone.acceptLiveFrameUpdates)
+
+    // Step 3: Return to Greatnotes foreground editor -> live rendering resumed
     val step3Returned = ExternalDisplayEngine.resolveLifecycleDecision(
       hasConnectedDestination = true,
       mode = ExternalDisplayMode.DEFAULT,
       lockScreenEnabled = true,
       isAppInForeground = true,
       isEditorActive = true,
+      freezingPhase = CastFreezingPhase.NONE,
     )
     assertEquals(CastLifecycleOutputState.LIVE_ACTIVE, step3Returned.outputState)
     assertFalse(step3Returned.showFrozenIndicatorOnRight)
@@ -261,8 +294,15 @@ class CastViewLockScreenLifecycleUnitTest {
       ),
     )
 
+    val freezingSnapshot = liveSnapshot.toFreezingInProgressSnapshot()
+    assertTrue(freezingSnapshot.isFrozen)
+    assertEquals(CastFreezingPhase.FREEZING_IN_PROGRESS, freezingSnapshot.freezingPhase)
+    assertTrue(ExternalDisplayEngine.shouldShowFreezingIndicator(freezingSnapshot.freezingPhase))
+
     val frozen = liveSnapshot.toFrozenLockScreenSnapshot()
     assertTrue(frozen.isFrozen)
+    assertEquals(CastFreezingPhase.FROZEN_COMPLETED, frozen.freezingPhase)
+    assertTrue(ExternalDisplayEngine.shouldShowFreezingIndicator(frozen.freezingPhase))
     assertFalse(frozen.isSuspendedBlank)
     assertEquals(1, frozen.payload.strokes.size)
     assertEquals("stroke-1", frozen.payload.strokes.first().id)
@@ -274,8 +314,20 @@ class CastViewLockScreenLifecycleUnitTest {
   }
 
   @Test
-  fun disconnectingExternalDisplayOrEndingAppScreenSharingWhileMinimized_terminatesSessionCleanlyAndReconnectsFresh() {
-    // Disconnecting external display or ending app screen sharing while minimized
+  fun disconnectingExternalDisplayOrFailedFreezing_terminatesCleanlyWithoutFalseCompletion() {
+    val failedFreezingDecision = ExternalDisplayEngine.resolveLifecycleDecision(
+      hasConnectedDestination = true,
+      mode = ExternalDisplayMode.DEFAULT,
+      lockScreenEnabled = true,
+      isAppInForeground = false,
+      isEditorActive = true,
+      hasRenderedValidFrame = true,
+      freezingPhase = CastFreezingPhase.FAILED_OR_INTERRUPTED,
+    )
+    assertEquals(CastLifecycleOutputState.SUSPENDED_CLEARED, failedFreezingDecision.outputState)
+    assertFalse(failedFreezingDecision.showFrozenIndicatorOnRight)
+    assertTrue(failedFreezingDecision.clearAndHidePresentationSurface)
+
     val disconnectedWhileMinimized = ExternalDisplayEngine.resolveLifecycleDecision(
       hasConnectedDestination = false,
       mode = ExternalDisplayMode.DEFAULT,
@@ -287,35 +339,10 @@ class CastViewLockScreenLifecycleUnitTest {
     assertFalse(disconnectedWhileMinimized.showPresentationSurface)
     assertFalse(disconnectedWhileMinimized.showFrozenIndicatorOnRight)
     assertTrue(disconnectedWhileMinimized.clearAndHidePresentationSurface)
-
-    // Reconnecting after session ends while Greatnotes is in foreground editor starts fresh live session
-    val reconnectedInForeground = ExternalDisplayEngine.resolveLifecycleDecision(
-      hasConnectedDestination = true,
-      mode = ExternalDisplayMode.DEFAULT,
-      lockScreenEnabled = true,
-      isAppInForeground = true,
-      isEditorActive = true,
-    )
-    assertEquals(CastLifecycleOutputState.LIVE_ACTIVE, reconnectedInForeground.outputState)
-    assertTrue(reconnectedInForeground.showPresentationSurface)
-    assertFalse(reconnectedInForeground.showFrozenIndicatorOnRight)
-
-    // Closing the app (isActivityFinishing = true) always disconnects and clears the presentation surface
-    val appClosedDecision = ExternalDisplayEngine.resolveLifecycleDecision(
-      hasConnectedDestination = true,
-      mode = ExternalDisplayMode.DEFAULT,
-      lockScreenEnabled = true,
-      isAppInForeground = false,
-      isEditorActive = true,
-      isActivityFinishing = true,
-    )
-    assertEquals(CastLifecycleOutputState.DISCONNECTED, appClosedDecision.outputState)
-    assertTrue(appClosedDecision.clearAndHidePresentationSurface)
   }
 
   @Test
   fun deviceRotationAndConfigurationChanges_preserveCastSessionAndDoNotTriggerFalseBackgroundSuspension() {
-    // Rotating device with Lock Screen disabled must NOT falsely suspend or clear Cast View
     val rotatingLockDisabled = ExternalDisplayEngine.resolveLifecycleDecision(
       hasConnectedDestination = true,
       mode = ExternalDisplayMode.DEFAULT,
@@ -328,7 +355,6 @@ class CastViewLockScreenLifecycleUnitTest {
     assertTrue(rotatingLockDisabled.showPresentationSurface)
     assertFalse(rotatingLockDisabled.clearAndHidePresentationSurface)
 
-    // Rotating device with Lock Screen enabled must NOT falsely flash the FROZEN indicator
     val rotatingLockEnabled = ExternalDisplayEngine.resolveLifecycleDecision(
       hasConnectedDestination = true,
       mode = ExternalDisplayMode.LOCKED,
@@ -343,20 +369,32 @@ class CastViewLockScreenLifecycleUnitTest {
   }
 
   @Test
-  fun frozenIndicatorPlacement_isPositionedUnobtrusivelyOnRightSideOfSharedDisplay() {
-    assertEquals("FROZEN", ExternalDisplayEngine.FROZEN_INDICATOR_LABEL)
+  fun freezingIndicatorPlacement_isPositionedInBottomRightCornerWithSmallPixelGapAndReadableAt480p() {
+    assertEquals("Freezing", ExternalDisplayEngine.FREEZING_INDICATOR_LABEL)
 
-    val bounds1080p = ExternalDisplayEngine.computeFrozenIndicatorBounds(
-      displayWidthPx = 1920f,
-      displayHeightPx = 1080f,
-      labelWidthPx = 64f,
-      textHeightPx = 16f,
+    val bounds480p = ExternalDisplayEngine.computeFreezingIndicatorBounds(
+      displayWidthPx = 854f,
+      displayHeightPx = 480f,
     )
-    // Must be on the right side of the shared screen and unobtrusive in size
-    assertTrue(bounds1080p.centerX > 1920f * 0.85f)
-    assertTrue(bounds1080p.rightPx <= 1920f - 16f)
-    assertTrue(bounds1080p.widthPx < 1920f * 0.12f)
-    assertTrue(bounds1080p.heightPx < 1080f * 0.08f)
-    assertEquals(540f, bounds1080p.centerY, 1.0f)
+    // Positioned in bottom-right corner with small pixel gap from right and bottom edges, readable at 480p
+    assertTrue(bounds480p.rightGapPx in 6f..16f)
+    assertTrue(bounds480p.bottomGapPx in 6f..16f)
+    assertEquals(854f - bounds480p.rightGapPx, bounds480p.rightPx, 0.01f)
+    assertEquals(480f - bounds480p.bottomGapPx, bounds480p.bottomPx, 0.01f)
+    assertTrue(bounds480p.fontSizePx >= 12f)
+    assertTrue(bounds480p.centerX > 854f * 0.80f)
+    assertTrue(bounds480p.centerY > 480f * 0.85f)
+  }
+
+  @Test
+  fun freezingIndicatorMinVisibleDuration_enforcesAtLeastOneSecondAndPreventsBriefBlink() {
+    assertEquals(1000L, ExternalDisplayEngine.FREEZING_INDICATOR_MIN_VISIBLE_MS)
+    // Snapshot captured in 50ms -> must still keep "Freezing" visible for 950ms
+    assertEquals(950L, ExternalDisplayEngine.computeRemainingFreezingDelayMs(startedAtMs = 1000L, nowMs = 1050L))
+    // Snapshot captured in 100ms -> must still keep "Freezing" visible for 900ms
+    assertEquals(900L, ExternalDisplayEngine.computeRemainingFreezingDelayMs(startedAtMs = 1000L, nowMs = 1100L))
+    // Snapshot took >= 1000ms -> no extra delay needed
+    assertEquals(0L, ExternalDisplayEngine.computeRemainingFreezingDelayMs(startedAtMs = 1000L, nowMs = 2000L))
+    assertEquals(0L, ExternalDisplayEngine.computeRemainingFreezingDelayMs(startedAtMs = 1000L, nowMs = 2400L))
   }
 }

@@ -38,7 +38,7 @@ object PageThumbnailCache {
       payload.strokes.size * 31 + payload.shapes.size * 17 + payload.tapes.size * 13 +
         payload.textBoxes.size * 7 + payload.images.size * 5 + payload.typedBlocks.size * 3
     } else 0
-    return "${page.id}|v${page.contentVersion}|u$payloadVersion|h$objectHash|t${page.templateId}|c${page.paperColorArgb}|r${page.rotationDeg}|bg$hasBgBitmap"
+    return "${page.id}|v${page.contentVersion}|u$payloadVersion|h$objectHash|t${page.templateId}|c${page.paperColorArgb}|r${page.rotationDeg}|w${page.widthPt.toInt()}x${page.heightPt.toInt()}|bg$hasBgBitmap"
   }
 
   fun get(key: String): Bitmap? = cache.get(key)?.takeIf { !it.isRecycled }

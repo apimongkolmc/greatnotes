@@ -199,6 +199,8 @@ class WorkspaceViewModel(
   private var contextualBarHideJob: Job? = null
   private var pendingJumpPageId: String? = null
   private var isCreatingPageFromEdgeDrag: Boolean = false
+  private var lastEdgeDragCreateAtMs: Long = 0L
+  private val inFlightThumbnailLoads = mutableSetOf<String>()
 
   init {
     viewModelScope.launch {
@@ -403,8 +405,11 @@ class WorkspaceViewModel(
       val nextViewport = viewportOverride ?: state.viewport
       state.copy(
         activePageIndex = index,
-        activePageContent = cachedTargetPayload ?: state.activePageContent,
-        activePageBackgroundBitmap = if (cachedTargetPayload != null) cachedTargetBg else state.activePageBackgroundBitmap,
+        activePageContent = cachedTargetPayload ?: PageContentPayload(
+          pageId = targetPage.id,
+          documentId = targetPage.documentId,
+        ),
+        activePageBackgroundBitmap = cachedTargetBg,
         viewport = nextViewport,
         selection = SelectionState(),
         liveLaserTrail = emptyList(),
@@ -517,7 +522,8 @@ class WorkspaceViewModel(
 
   fun createPageFromEdgeDrag(direction: EdgeDragDirection) {
     if (direction == EdgeDragDirection.NONE) return
-    if (isCreatingPageFromEdgeDrag) return
+    val nowMs = System.currentTimeMillis()
+    if (isCreatingPageFromEdgeDrag || (nowMs - lastEdgeDragCreateAtMs) < 350L) return
     val state = _uiState.value
     val docId = state.activeDocumentId ?: return
     // Strictly only allow edge-drag page creation when on the document's final page boundary
@@ -526,11 +532,18 @@ class WorkspaceViewModel(
     }
     val insertIdx = state.pages.size
     isCreatingPageFromEdgeDrag = true
+    lastEdgeDragCreateAtMs = nowMs
     viewModelScope.launch {
       try {
         autoSaveCoordinator.flushAll()
         val newPage = repository.addPageToDocument(docId, insertIdx, null, null) ?: return@launch
-        selectPage(newPage.pageIndex, revealContextualBar = true)
+        pendingJumpPageId = newPage.id
+        triggerPageNavBar()
+        val currentPages = _uiState.value.pages
+        if (newPage.pageIndex in currentPages.indices && currentPages[newPage.pageIndex].id == newPage.id) {
+          pendingJumpPageId = null
+          selectPage(newPage.pageIndex, revealContextualBar = true)
+        }
         val directionLabel = if (direction == EdgeDragDirection.RIGHT) "to the right" else "below"
         showMessage("Created page ${newPage.pageIndex + 1} $directionLabel")
       } finally {
@@ -1252,7 +1265,13 @@ class WorkspaceViewModel(
     viewModelScope.launch {
       autoSaveCoordinator.flushAll()
       val newPage = repository.addPageToDocument(docId, insertIdx, templateIdOverride, paperColorOverride) ?: return@launch
-      selectPage(newPage.pageIndex)
+      pendingJumpPageId = newPage.id
+      triggerPageNavBar()
+      val currentPages = _uiState.value.pages
+      if (newPage.pageIndex in currentPages.indices && currentPages[newPage.pageIndex].id == newPage.id) {
+        pendingJumpPageId = null
+        selectPage(newPage.pageIndex)
+      }
     }
   }
 
@@ -1262,7 +1281,13 @@ class WorkspaceViewModel(
     viewModelScope.launch {
       autoSaveCoordinator.flushAll()
       val newPage = repository.addPageToDocument(docId, insertIdx, null, null) ?: return@launch
-      selectPage(newPage.pageIndex)
+      pendingJumpPageId = newPage.id
+      triggerPageNavBar()
+      val currentPages = _uiState.value.pages
+      if (newPage.pageIndex in currentPages.indices && currentPages[newPage.pageIndex].id == newPage.id) {
+        pendingJumpPageId = null
+        selectPage(newPage.pageIndex)
+      }
       showMessage("Inserted page before #${insertIdx + 1}")
     }
   }
@@ -1272,7 +1297,13 @@ class WorkspaceViewModel(
     viewModelScope.launch {
       autoSaveCoordinator.flushAll()
       val duplicated = repository.duplicatePage(docId, pageId) ?: return@launch
-      selectPage(duplicated.pageIndex)
+      pendingJumpPageId = duplicated.id
+      triggerPageNavBar()
+      val currentPages = _uiState.value.pages
+      if (duplicated.pageIndex in currentPages.indices && currentPages[duplicated.pageIndex].id == duplicated.id) {
+        pendingJumpPageId = null
+        selectPage(duplicated.pageIndex)
+      }
       showMessage("Duplicated page")
     }
   }
@@ -1305,8 +1336,9 @@ class WorkspaceViewModel(
     val activePageId = _uiState.value.activePage?.id
     viewModelScope.launch {
       autoSaveCoordinator.flushAll()
+      // Always track the currently active page across reordering, even when another page moves past it.
+      pendingJumpPageId = activePageId
       repository.reorderPage(docId, fromIndex, toIndex)
-      if (activePageId == pages[fromIndex].id) _uiState.update { it.copy(activePageIndex = toIndex) }
     }
   }
 
@@ -1360,7 +1392,13 @@ class WorkspaceViewModel(
     viewModelScope.launch {
       autoSaveCoordinator.flushAll()
       val pasted = repository.pasteCopiedPageIntoDocument(docId, source, afterIndex) ?: return@launch
-      selectPage(pasted.pageIndex)
+      pendingJumpPageId = pasted.id
+      triggerPageNavBar()
+      val currentPages = _uiState.value.pages
+      if (pasted.pageIndex in currentPages.indices && currentPages[pasted.pageIndex].id == pasted.id) {
+        pendingJumpPageId = null
+        selectPage(pasted.pageIndex)
+      }
       showMessage("Pasted page at #${pasted.pageIndex + 1}")
     }
   }
@@ -1374,45 +1412,93 @@ class WorkspaceViewModel(
     viewModelScope.launch { repository.togglePageBookmark(pageId, bookmarked) }
   }
 
-  fun loadAllPagePayloadsForThumbnails() {
-    val pages = _uiState.value.pages
-    val doc = _uiState.value.activeDocument
-    viewModelScope.launch {
-      val existingPayloads = _uiState.value.pageThumbnailPayloads.toMutableMap()
-      val existingBgs = _uiState.value.pageThumbnailBackgrounds.toMutableMap()
-      val sourcePdf = featureRepository.resolveSourcePdfFile(doc)
-      var updated = false
+  /**
+   * Lazily loads payload and background bitmap for a single visible sidebar thumbnail card,
+   * while bounding in-memory thumbnail maps so large notebooks stay fast and memory-safe.
+   */
+  fun ensureThumbnailDataLoaded(page: PageEntity) {
+    val state = _uiState.value
+    val needsPayload = !state.pageThumbnailPayloads.containsKey(page.id)
+    val needsBg = !state.pageThumbnailBackgrounds.containsKey(page.id) &&
+      (page.pdfSourcePageIndex != null || state.templates.any { it.id == page.templateId && !it.isBuiltIn })
+    if (!needsPayload && !needsBg) return
+    if (!inFlightThumbnailLoads.add(page.id)) return
 
-      for (page in pages) {
-        if (!existingPayloads.containsKey(page.id)) {
-          val cached = loadedPagePayloads[page.id]
-          if (cached != null) {
-            existingPayloads[page.id] = cached
-            updated = true
-          } else {
-            repository.readPageContent(page).onSuccess {
-              existingPayloads[page.id] = it
-              updated = true
+    val doc = state.activeDocument
+    viewModelScope.launch {
+      try {
+        var loadedPayload: PageContentPayload? = null
+        if (needsPayload) {
+          loadedPayload = loadedPagePayloads[page.id]
+            ?: repository.readPageContent(page).getOrNull()?.also { putCachedPayload(it) }
+        }
+        var loadedBg: Bitmap? = null
+        if (needsBg) {
+          val sourcePdf = featureRepository.resolveSourcePdfFile(doc)
+          loadedBg = resolvePageBackground(page, sourcePdf, scale = 0.6f)
+        }
+        if (loadedPayload != null || loadedBg != null) {
+          _uiState.update { current ->
+            val protectedIds = buildSet {
+              current.pages.getOrNull(current.activePageIndex)?.id?.let { add(it) }
+              current.pages.getOrNull(current.activePageIndex - 1)?.id?.let { add(it) }
+              current.pages.getOrNull(current.activePageIndex + 1)?.id?.let { add(it) }
+              add(page.id)
             }
+            val nextPayloads = if (loadedPayload != null) {
+              pruneThumbnailMap(current.pageThumbnailPayloads + (page.id to loadedPayload), protectedIds, maxEntries = 24)
+            } else {
+              current.pageThumbnailPayloads
+            }
+            val nextBgs = if (loadedBg != null) {
+              pruneThumbnailMap(current.pageThumbnailBackgrounds + (page.id to loadedBg), protectedIds, maxEntries = 16)
+            } else {
+              current.pageThumbnailBackgrounds
+            }
+            current.copy(
+              pageThumbnailPayloads = nextPayloads,
+              pageThumbnailBackgrounds = nextBgs,
+            )
           }
         }
-        if (!existingBgs.containsKey(page.id)) {
-          val bg = resolvePageBackground(page, sourcePdf, scale = 0.6f)
-          if (bg != null) {
-            existingBgs[page.id] = bg
-            updated = true
-          }
-        }
-      }
-      if (updated) {
-        _uiState.update {
-          it.copy(
-            pageThumbnailPayloads = existingPayloads,
-            pageThumbnailBackgrounds = existingBgs,
-          )
-        }
+      } finally {
+        inFlightThumbnailLoads.remove(page.id)
       }
     }
+  }
+
+  fun loadAllPagePayloadsForThumbnails() {
+    val pages = _uiState.value.pages
+    val activeIdx = _uiState.value.activePageIndex
+    val start = (activeIdx - 4).coerceAtLeast(0)
+    val end = (activeIdx + 7).coerceAtMost(pages.lastIndex)
+    for (i in start..end) {
+      pages.getOrNull(i)?.let { ensureThumbnailDataLoaded(it) }
+    }
+  }
+
+  private fun <T> pruneThumbnailMap(
+    source: Map<String, T>,
+    protectedIds: Set<String>,
+    maxEntries: Int,
+  ): Map<String, T> {
+    if (source.size <= maxEntries) return source
+    val result = LinkedHashMap<String, T>(maxEntries)
+    val entries = source.entries.toList()
+    // Keep protected IDs first, then the most recently inserted entries up to maxEntries.
+    for (entry in entries) {
+      if (entry.key in protectedIds) {
+        result[entry.key] = entry.value
+      }
+    }
+    for (i in entries.lastIndex downTo 0) {
+      if (result.size >= maxEntries) break
+      val entry = entries[i]
+      if (!result.containsKey(entry.key)) {
+        result[entry.key] = entry.value
+      }
+    }
+    return result
   }
   // endregion
 
@@ -1452,11 +1538,12 @@ class WorkspaceViewModel(
           ?: initialIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
 
         _uiState.update { state ->
+          val indexChanged = jumpIndex != null || state.activePageIndex != safeIndex
           state.copy(
             pages = pages,
             activePageIndex = safeIndex,
             selection = if (jumpIndex != null) SelectionState() else state.selection,
-            openTabs = if (jumpIndex != null) {
+            openTabs = if (indexChanged) {
               state.openTabs.map { tab ->
                 if (tab.documentId == documentId) tab.copy(activePageIndex = safeIndex) else tab
               }
@@ -1707,15 +1794,17 @@ class WorkspaceViewModel(
   private suspend fun preloadAdjacentPages(centerIndex: Int) {
     val pages = _uiState.value.pages
     if (pages.size <= 1) return
-    val neighborIndices = listOf(centerIndex - 1, centerIndex + 1).filter { it in pages.indices }
-    if (neighborIndices.isEmpty()) return
+    val immediateNeighbors = listOf(centerIndex - 1, centerIndex + 1).filter { it in pages.indices }
+    val lookaheadPayloadIndices = listOf(centerIndex - 2, centerIndex + 2).filter { it in pages.indices }
+    val allPayloadIndices = immediateNeighbors + lookaheadPayloadIndices
+    if (allPayloadIndices.isEmpty()) return
 
     val sourcePdf = featureRepository.resolveSourcePdfFile(_uiState.value.activeDocument)
     val updatedPayloads = _uiState.value.pageThumbnailPayloads.toMutableMap()
     val updatedBgs = _uiState.value.pageThumbnailBackgrounds.toMutableMap()
     var changed = false
 
-    for (idx in neighborIndices) {
+    for (idx in allPayloadIndices) {
       val neighborPage = pages.getOrNull(idx) ?: continue
       if (!updatedPayloads.containsKey(neighborPage.id)) {
         val cached = loadedPagePayloads[neighborPage.id]
@@ -1730,7 +1819,8 @@ class WorkspaceViewModel(
           }
         }
       }
-      if (!updatedBgs.containsKey(neighborPage.id)) {
+      // Only decode background bitmaps for immediate ±1 neighbors to keep memory bounded in large notebooks
+      if (idx in immediateNeighbors && !updatedBgs.containsKey(neighborPage.id)) {
         val bg = resolvePageBackground(neighborPage, sourcePdf, scale = 1.25f)
         if (bg != null) {
           updatedBgs[neighborPage.id] = bg

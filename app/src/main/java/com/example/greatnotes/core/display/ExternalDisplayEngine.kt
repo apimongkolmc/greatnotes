@@ -2,8 +2,14 @@ package com.example.greatnotes.core.display
 
 import com.example.greatnotes.core.model.ExternalDisplayMode
 import com.example.greatnotes.core.model.ViewportState
+import com.example.greatnotes.core.rendering.PageLayoutMode
+import com.example.greatnotes.core.rendering.PageNavigationEngine
+import com.example.greatnotes.core.rendering.SinglePageHorizontalMetrics
+import com.example.greatnotes.core.rendering.SinglePageSwipeTransitionEngine
+import com.example.greatnotes.core.rendering.ViewportController
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Candidate display mode reported by an external receiver (Miracast, USB-C HDMI/DP, Cast virtual display).
@@ -52,6 +58,9 @@ data class ExternalDisplayViewportResult(
   val isZoomSynchronizedWithHost: Boolean,
   val isLockedTo100Percent: Boolean,
   val aspectRatioPreserved: Boolean = true,
+  val zoomPercent: Int = 100,
+  val pageLayoutMode: PageLayoutMode = PageLayoutMode.SINGLE_PAGE,
+  val singlePageMetrics: SinglePageHorizontalMetrics? = null,
 )
 
 /**
@@ -81,8 +90,59 @@ data class CastLifecycleDecision(
 )
 
 /**
- * Screen-space bounds for the unobtrusive `FROZEN` indicator pill rendered on the right side
- * of the shared display while Lock Screen is active and Greatnotes is backgrounded or outside the editor.
+ * Phase of the Cast View frame-freezing operation:
+ * - [NONE]: Normal live casting or no freezing operation active (`"Freezing"` indicator hidden).
+ * - [FREEZING_IN_PROGRESS]: Casted output is capturing and freezing the last frame; displays `"Freezing"` in the bottom-right corner.
+ * - [FROZEN_COMPLETED]: Immutable frozen frame is held static on the shared display while Greatnotes is minimized or outside the editor;
+ *   keeps `"Freezing"` continuously visible in the bottom-right corner until Greatnotes returns to the foreground editor.
+ * - [FAILED_OR_INTERRUPTED]: Freezing failed or was interrupted; `"Freezing"` indicator is hidden without falsely indicating completion.
+ */
+enum class CastFreezingPhase {
+  NONE,
+  FREEZING_IN_PROGRESS,
+  FROZEN_COMPLETED,
+  FAILED_OR_INTERRUPTED,
+}
+
+/**
+ * Independent landscape output stage geometry for Cast View:
+ * Ensures the casted output is always rendered in a landscape coordinate stage (`outputWidthPx >= outputHeightPx`),
+ * even if the host device later rotates back to portrait after temporary orientation lock release
+ * or if a virtual display reports portrait dimensions.
+ */
+data class CastLandscapeViewport(
+  val rawSurfaceWidthPx: Float,
+  val rawSurfaceHeightPx: Float,
+  val stageLeftPx: Float,
+  val stageTopPx: Float,
+  val outputWidthPx: Float,
+  val outputHeightPx: Float,
+  val isHostEditorPortrait: Boolean,
+  val isOutputLandscape: Boolean,
+)
+
+/**
+ * Screen-space bounds and typography metrics for the bottom-right `"Freezing"` indicator
+ * rendered while the casted output is undergoing the freezing process.
+ * Designed to remain crisp and readable at 480p (`854 × 480`) as well as 720p/1080p/4K.
+ */
+data class FreezingIndicatorPlacement(
+  val leftPx: Float,
+  val topPx: Float,
+  val rightPx: Float,
+  val bottomPx: Float,
+  val rightGapPx: Float,
+  val bottomGapPx: Float,
+  val fontSizePx: Float,
+) {
+  val widthPx: Float get() = rightPx - leftPx
+  val heightPx: Float get() = bottomPx - topPx
+  val centerX: Float get() = (leftPx + rightPx) * 0.5f
+  val centerY: Float get() = (topPx + bottomPx) * 0.5f
+}
+
+/**
+ * Screen-space bounds for the unobtrusive indicator pill on the shared display.
  */
 data class FrozenBadgePlacement(
   val leftPx: Float,
@@ -97,17 +157,16 @@ data class FrozenBadgePlacement(
 }
 
 /**
- * Pure-Kotlin resolution negotiation, aspect-ratio-preserving layout engine,
- * and Lock Screen lifecycle state machine for Greatnotes Cast View.
+ * Pure-Kotlin resolution negotiation, independent landscape output engine, aspect-ratio-preserving layout engine,
+ * and Lock Screen / Freezing lifecycle state machine for Greatnotes Cast View.
  *
- * - Preferred default external-display resolution: 1920 x 1080 (Full HD, 16:9).
- * - Gracefully adapts to the receiver's actual supported resolution whenever Full HD is unavailable.
- * - Mode 1 ([ExternalDisplayMode.DEFAULT]): Hides toolbars, synchronizes zoom and canvas position
- *   with the tablet/host device, and shows live editing actions. Lock Screen is available.
- * - Mode 2 ([ExternalDisplayMode.LOCKED]): Locks shared-screen zoom to 100%, hides toolbars,
- *   keeps tablet as control device, and shows live editing actions. Lock Screen is available.
- * - Mode 3 ([ExternalDisplayMode.DUPLICATE]): Mirrors the entire device screen including toolbars.
- *   Lock Screen is NOT available.
+ * - Independent Landscape Output:
+ *   - Shared display output always renders in landscape (`outputWidthPx >= outputHeightPx`), preferring 1920 x 1080 (16:9).
+ *   - Editor portrait-to-landscape transition in Default & Locked modes is coordinated separately by [CastOrientationTransitionEngine].
+ * - Freezing Indicator:
+ *   - Displays `"Freezing"` in the bottom-right corner with a small pixel gap from the right and bottom edges
+ *     for the entire duration Lock Screen is actively freezing/holding the shared screen, readable at 480p (`854 × 480`),
+ *     and removes `"Freezing"` when returning to the foreground editor (or on failure/disconnection/disable).
  */
 object ExternalDisplayEngine {
 
@@ -116,7 +175,11 @@ object ExternalDisplayEngine {
   const val DEFAULT_ASPECT_RATIO: Float = 16f / 9f
   const val DEFAULT_MARGIN_FRACTION: Float = 0.03f
   const val APP_SCREEN_SHARING_STATUS_NAME: String = "Screen Sharing to other app"
+  const val FREEZING_INDICATOR_LABEL: String = "Freezing"
   const val FROZEN_INDICATOR_LABEL: String = "FROZEN"
+  const val FREEZING_INDICATOR_MIN_VISIBLE_MS: Long = 1000L
+  const val REFERENCE_480P_WIDTH: Int = 854
+  const val REFERENCE_480P_HEIGHT: Int = 480
 
   /**
    * Lock Screen is available in Default and Locked modes, and strictly unavailable in Duplicate mode.
@@ -133,6 +196,154 @@ object ExternalDisplayEngine {
   ): Boolean = isLockScreenAvailable(mode) && lockScreenEnabled
 
   /**
+   * Resolves the output stage geometry for Cast View:
+   * - When [horizontalCastingEnabled] is `false` (default): Cast View adapts naturally to BOTH
+   *   **portrait and landscape** displays using the receiver's full dimensions without forcing a
+   *   landscape-only letterbox.
+   * - When [horizontalCastingEnabled] is `true`: keeps a horizontal 16:9 landscape stage even if
+   *   a virtual surface reports portrait dimensions.
+   */
+  fun resolveCastOutputViewport(
+    rawSurfaceWidthPx: Float,
+    rawSurfaceHeightPx: Float,
+    hostCanvasWidthPx: Float = 0f,
+    hostCanvasHeightPx: Float = 0f,
+    horizontalCastingEnabled: Boolean = false,
+  ): CastLandscapeViewport {
+    val safeRawW = rawSurfaceWidthPx.coerceAtLeast(1f)
+    val safeRawH = rawSurfaceHeightPx.coerceAtLeast(1f)
+    val isHostPortrait = hostCanvasHeightPx >= hostCanvasWidthPx
+
+    if (!horizontalCastingEnabled || safeRawW >= safeRawH) {
+      return CastLandscapeViewport(
+        rawSurfaceWidthPx = safeRawW,
+        rawSurfaceHeightPx = safeRawH,
+        stageLeftPx = 0f,
+        stageTopPx = 0f,
+        outputWidthPx = safeRawW,
+        outputHeightPx = safeRawH,
+        isHostEditorPortrait = isHostPortrait,
+        isOutputLandscape = safeRawW >= safeRawH,
+      )
+    }
+
+    // Horizontal Casting enabled on a portrait virtual surface: fit a centered 16:9 landscape stage
+    val stageW = safeRawW
+    val stageH = (safeRawW / DEFAULT_ASPECT_RATIO).coerceIn(1f, safeRawH)
+    val stageTop = (safeRawH - stageH) * 0.5f
+    return CastLandscapeViewport(
+      rawSurfaceWidthPx = safeRawW,
+      rawSurfaceHeightPx = safeRawH,
+      stageLeftPx = 0f,
+      stageTopPx = stageTop,
+      outputWidthPx = stageW,
+      outputHeightPx = stageH,
+      isHostEditorPortrait = isHostPortrait,
+      isOutputLandscape = stageW >= stageH,
+    )
+  }
+
+  /**
+   * Compatibility helper resolving a landscape-constrained output stage (equivalent to
+   * [resolveCastOutputViewport] with `horizontalCastingEnabled = true`).
+   */
+  fun resolveLandscapeOutputViewport(
+    rawSurfaceWidthPx: Float,
+    rawSurfaceHeightPx: Float,
+    hostCanvasWidthPx: Float = 0f,
+    hostCanvasHeightPx: Float = 0f,
+  ): CastLandscapeViewport = resolveCastOutputViewport(
+    rawSurfaceWidthPx = rawSurfaceWidthPx,
+    rawSurfaceHeightPx = rawSurfaceHeightPx,
+    hostCanvasWidthPx = hostCanvasWidthPx,
+    hostCanvasHeightPx = hostCanvasHeightPx,
+    horizontalCastingEnabled = true,
+  )
+
+  /**
+   * Returns true for the entire time Lock Screen is freezing or holding a frozen frame on the shared display
+   * ([CastFreezingPhase.FREEZING_IN_PROGRESS] and [CastFreezingPhase.FROZEN_COMPLETED]), preventing the
+   * indicator from blinking briefly and disappearing while the shared screen is still frozen.
+   * Returns false when live rendering resumes ([CastFreezingPhase.NONE]) or if freezing failed/was interrupted
+   * ([CastFreezingPhase.FAILED_OR_INTERRUPTED]).
+   */
+  fun shouldShowFreezingIndicator(phase: CastFreezingPhase): Boolean =
+    phase == CastFreezingPhase.FREEZING_IN_PROGRESS || phase == CastFreezingPhase.FROZEN_COMPLETED
+
+  /**
+   * Computes how many milliseconds remain before the active freezing operation may remove the
+   * `"Freezing"` indicator, guaranteeing the indicator never blinks away in ~0.1s during an
+   * Android `ON_PAUSE` -> `ON_STOP` transition while still completing promptly once captured.
+   */
+  fun computeRemainingFreezingDelayMs(
+    startedAtMs: Long,
+    nowMs: Long,
+    minVisibleDurationMs: Long = FREEZING_INDICATOR_MIN_VISIBLE_MS,
+  ): Long {
+    if (minVisibleDurationMs <= 0L) return 0L
+    val elapsedMs = (nowMs - startedAtMs).coerceAtLeast(0L)
+    return (minVisibleDurationMs - elapsedMs).coerceAtLeast(0L)
+  }
+
+  /**
+   * Computes the bottom-right placement and 480p-readable font size for the `"Freezing"` indicator.
+   *
+   * - Positioned in the **bottom-right corner** of the casted output.
+   * - Leaves a small pixel gap from the right edge and a small pixel gap from the bottom edge
+   *   (`10px` at 480p `854 × 480`, scaling gently for higher resolutions).
+   * - Maintains clear legibility at 480p (`14px` bold text at `854 × 480`) with compact padding
+   *   so it does not obscure notebook content.
+   */
+  fun computeFreezingIndicatorBounds(
+    displayWidthPx: Float,
+    displayHeightPx: Float,
+    measuredLabelWidthPx: Float = 0f,
+    measuredTextHeightPx: Float = 0f,
+  ): FreezingIndicatorPlacement {
+    val safeW = displayWidthPx.coerceAtLeast(320f)
+    val safeH = displayHeightPx.coerceAtLeast(240f)
+    val shortEdge = min(safeW, safeH)
+    // Scale relative to 480p (shortEdge = 480px -> scale = 1.0f)
+    val scaleFrom480p = (shortEdge / REFERENCE_480P_HEIGHT.toFloat()).coerceIn(0.85f, 2.25f)
+
+    val fontSizePx = (14.5f * scaleFrom480p).coerceAtLeast(12.5f)
+    val rightGapPx = (12f * scaleFrom480p).coerceIn(8f, 26f)
+    val bottomGapPx = (12f * scaleFrom480p).coerceIn(8f, 26f)
+    val horizontalPadPx = (12f * scaleFrom480p).coerceAtLeast(9f)
+    val verticalPadPx = (6.5f * scaleFrom480p).coerceAtLeast(5f)
+    val iconAllowancePx = (18f * scaleFrom480p).coerceAtLeast(14f)
+
+    val effectiveLabelWidth = if (measuredLabelWidthPx > 0f) {
+      measuredLabelWidthPx
+    } else {
+      FREEZING_INDICATOR_LABEL.length * fontSizePx * 0.58f
+    }
+    val effectiveTextHeight = if (measuredTextHeightPx > 0f) {
+      measuredTextHeightPx
+    } else {
+      fontSizePx * 1.2f
+    }
+
+    val pillWidth = (effectiveLabelWidth + iconAllowancePx + horizontalPadPx * 2f).coerceAtLeast(86f * scaleFrom480p)
+    val pillHeight = (effectiveTextHeight + verticalPadPx * 2f).coerceAtLeast(28f * scaleFrom480p)
+
+    val right = safeW - rightGapPx
+    val left = (right - pillWidth).coerceAtLeast(rightGapPx)
+    val bottom = safeH - bottomGapPx
+    val top = (bottom - pillHeight).coerceAtLeast(bottomGapPx)
+
+    return FreezingIndicatorPlacement(
+      leftPx = left,
+      topPx = top,
+      rightPx = right,
+      bottomPx = bottom,
+      rightGapPx = rightGapPx,
+      bottomGapPx = bottomGapPx,
+      fontSizePx = fontSizePx,
+    )
+  }
+
+  /**
    * Computes the deterministic Cast View output state across all mode, Lock Screen, and lifecycle transitions.
    */
   fun resolveLifecycleDecision(
@@ -144,6 +355,7 @@ object ExternalDisplayEngine {
     isChangingConfigurations: Boolean = false,
     isActivityFinishing: Boolean = false,
     hasRenderedValidFrame: Boolean = true,
+    freezingPhase: CastFreezingPhase = CastFreezingPhase.FROZEN_COMPLETED,
   ): CastLifecycleDecision {
     val available = isLockScreenAvailable(mode)
     val effective = isLockScreenEffective(mode, lockScreenEnabled)
@@ -188,13 +400,16 @@ object ExternalDisplayEngine {
     }
 
     // App entered background (minimized / switched apps) or user left the editor without closing Greatnotes
-    return if (effective && hasRenderedValidFrame) {
+    val canHoldFrozenFrame = effective && hasRenderedValidFrame &&
+      freezingPhase != CastFreezingPhase.FAILED_OR_INTERRUPTED
+    return if (canHoldFrozenFrame) {
       CastLifecycleDecision(
         outputState = CastLifecycleOutputState.FROZEN_LOCK_SCREEN,
         isLockScreenAvailable = available,
         isLockScreenEffective = true,
         showPresentationSurface = true,
-        showFrozenIndicatorOnRight = true,
+        // Show indicator while freezing is in progress; remove once freezing has completed
+        showFrozenIndicatorOnRight = shouldShowFreezingIndicator(freezingPhase),
         acceptLiveFrameUpdates = false,
         clearAndHidePresentationSurface = false,
       )
@@ -212,8 +427,8 @@ object ExternalDisplayEngine {
   }
 
   /**
-   * Computes a small, unobtrusive placement for the `FROZEN` indicator pill on the right side
-   * of the shared screen.
+   * Backwards-compatible placement wrapper delegating to [computeFreezingIndicatorBounds]
+   * in the bottom-right corner with a small pixel gap from the right and bottom edges.
    */
   fun computeFrozenIndicatorBounds(
     displayWidthPx: Float,
@@ -221,46 +436,42 @@ object ExternalDisplayEngine {
     labelWidthPx: Float,
     textHeightPx: Float,
   ): FrozenBadgePlacement {
-    val safeW = displayWidthPx.coerceAtLeast(320f)
-    val safeH = displayHeightPx.coerceAtLeast(240f)
-    val scale = (min(safeW, safeH) / 1080f).coerceIn(0.65f, 1.8f)
-
-    val horizontalPadding = 16f * scale
-    val verticalPadding = 8f * scale
-    val dotDiameter = 8f * scale
-    val dotSpacing = 8f * scale
-    val rightMargin = 24f * scale
-
-    val pillWidth = horizontalPadding * 2f + dotDiameter + dotSpacing + labelWidthPx.coerceAtLeast(44f * scale)
-    val pillHeight = (textHeightPx + verticalPadding * 2f).coerceAtLeast(30f * scale)
-
-    val right = safeW - rightMargin
-    val left = (right - pillWidth).coerceAtLeast(rightMargin)
-    // Position unobtrusively on the right side (vertically centered along the right edge)
-    val top = (safeH - pillHeight) * 0.5f
-    val bottom = top + pillHeight
-
+    val placement = computeFreezingIndicatorBounds(
+      displayWidthPx = displayWidthPx,
+      displayHeightPx = displayHeightPx,
+      measuredLabelWidthPx = labelWidthPx,
+      measuredTextHeightPx = textHeightPx,
+    )
     return FrozenBadgePlacement(
-      leftPx = left,
-      topPx = top,
-      rightPx = right,
-      bottomPx = bottom,
+      leftPx = placement.leftPx,
+      topPx = placement.topPx,
+      rightPx = placement.rightPx,
+      bottomPx = placement.bottomPx,
     )
   }
 
   /**
    * Selects the best supported receiver display mode:
-   * 1. Exact 1920 x 1080 (Full HD, 16:9), preferring ~60Hz when multiple refresh rates exist.
-   * 2. Otherwise, the closest 16:9 mode to 1920 x 1080 pixel count.
-   * 3. Otherwise, the highest-resolution mode reported by the receiver.
+   * - When [preferLandscape] is `true` (Horizontal Casting): prefers landscape 1920×1080 modes.
+   * - When [preferLandscape] is `false` (default portrait/landscape casting): respects the
+   *   receiver's natural orientation while preferring crisp Full HD / highest available resolution.
    */
-  fun selectPreferredDisplayMode(candidates: List<DisplayModeCandidate>): DisplayModeCandidate? {
+  fun selectPreferredDisplayMode(
+    candidates: List<DisplayModeCandidate>,
+    preferLandscape: Boolean = false,
+  ): DisplayModeCandidate? {
     val valid = candidates.filter { it.widthPx > 0 && it.heightPx > 0 }
     if (valid.isEmpty()) return null
+    val pool = if (preferLandscape) {
+      valid.filter { it.widthPx >= it.heightPx }.ifEmpty { valid }
+    } else {
+      valid
+    }
 
-    // 1. Exact 1920x1080 Full HD preferred default
-    val fullHdMatches = valid.filter {
-      it.widthPx == DEFAULT_PREFERRED_WIDTH && it.heightPx == DEFAULT_PREFERRED_HEIGHT
+    // 1. Exact 1920x1080 Full HD match (or 1080x1920 when portrait display without forced landscape)
+    val fullHdMatches = pool.filter {
+      (it.widthPx == DEFAULT_PREFERRED_WIDTH && it.heightPx == DEFAULT_PREFERRED_HEIGHT) ||
+        (!preferLandscape && it.widthPx == DEFAULT_PREFERRED_HEIGHT && it.heightPx == DEFAULT_PREFERRED_WIDTH)
     }
     if (fullHdMatches.isNotEmpty()) {
       return fullHdMatches.minWith(
@@ -269,18 +480,21 @@ object ExternalDisplayEngine {
       )
     }
 
-    // 2. Closest 16:9 mode supported by receiver
+    // 2. Closest 16:9 (or 9:16 when not forcing landscape) mode to Full HD pixel count
     val targetPixels = DEFAULT_PREFERRED_WIDTH.toLong() * DEFAULT_PREFERRED_HEIGHT.toLong()
-    val widescreen16x9 = valid.filter { abs(it.aspectRatio - DEFAULT_ASPECT_RATIO) <= 0.04f }
-    if (widescreen16x9.isNotEmpty()) {
-      return widescreen16x9.minWith(
+    val widescreenMatches = pool.filter {
+      abs(it.aspectRatio - DEFAULT_ASPECT_RATIO) <= 0.04f ||
+        (!preferLandscape && abs(it.aspectRatio - (1f / DEFAULT_ASPECT_RATIO)) <= 0.04f)
+    }
+    if (widescreenMatches.isNotEmpty()) {
+      return widescreenMatches.minWith(
         compareBy<DisplayModeCandidate> { abs(it.pixelCount - targetPixels) }
           .thenBy { abs(it.refreshRateHz - 60f) },
       )
     }
 
-    // 3. Receiver has non-16:9 geometry — adapt cleanly to highest available resolution
-    return valid.maxWith(
+    // 3. Adapt cleanly to highest available resolution
+    return pool.maxWith(
       compareBy<DisplayModeCandidate> { it.pixelCount }
         .thenByDescending { it.refreshRateHz },
     )
@@ -307,6 +521,11 @@ object ExternalDisplayEngine {
     hostCanvasWidthPx: Float,
     hostCanvasHeightPx: Float,
     isWhiteboard: Boolean = false,
+    singlePageTransitionProgress: Float = 0f,
+    prevPageWidthPt: Float = pageWidthPt,
+    prevPageHeightPt: Float = pageHeightPt,
+    nextPageWidthPt: Float = pageWidthPt,
+    nextPageHeightPt: Float = pageHeightPt,
   ): ExternalDisplayViewportResult {
     val safeDisplayW = displayWidthPx.coerceAtLeast(1f)
     val safeDisplayH = displayHeightPx.coerceAtLeast(1f)
@@ -331,7 +550,10 @@ object ExternalDisplayEngine {
 
     return when (mode) {
       ExternalDisplayMode.DEFAULT -> {
-        // Mode 1 (Default): Synchronized zooming and canvas position with the tablet/host device.
+        // Mode 1 (Default): Synchronized zooming, canvas position, smooth horizontal swipe transitions,
+        // and zoom-dependent page layout with host device:
+        // - <= 100% zoom -> SINGLE_PAGE (active page centered; slides smoothly with host swipe progress)
+        // - >= 101% zoom -> CONTINUOUS_HORIZONTAL (continuous horizontal pages synchronized with host focus)
         val hostFitScale = computeHostFitScale(hostCanvasWidthPx, hostCanvasHeightPx, safePageW, safePageH)
         val rawHostZoom = if (hostFitScale > 0f && hostViewport.scale > 0f) {
           hostViewport.scale / hostFitScale
@@ -339,22 +561,44 @@ object ExternalDisplayEngine {
           1.0f
         }
         val effectiveMultiplier = rawHostZoom.coerceIn(0.35f, 6.0f)
+        val zoomPercent = (effectiveMultiplier * 100f).roundToInt().coerceIn(15, 600)
+        val pageLayoutMode = PageNavigationEngine.resolvePageLayoutMode(zoomPercent)
         val scale = baseFitScale * effectiveMultiplier
 
-        // Project the host device's viewport center into page coordinates so pan & zoom synchronize seamlessly
-        val focalPageX = if (hostCanvasWidthPx > 0f && hostViewport.scale > 0f) {
-          ((hostCanvasWidthPx * 0.5f) - hostViewport.offsetX) / hostViewport.scale
-        } else {
-          safePageW * 0.5f
-        }
-        val focalPageY = if (hostCanvasHeightPx > 0f && hostViewport.scale > 0f) {
-          ((hostCanvasHeightPx * 0.5f) - hostViewport.offsetY) / hostViewport.scale
-        } else {
-          safePageH * 0.5f
-        }
+        val singleMetrics = if (pageLayoutMode == PageLayoutMode.SINGLE_PAGE) {
+          SinglePageSwipeTransitionEngine.computeMetrics(
+            viewWidthPx = safeDisplayW,
+            viewHeightPx = safeDisplayH,
+            scale = scale,
+            activeWidthPt = safePageW,
+            activeHeightPt = safePageH,
+            prevWidthPt = prevPageWidthPt,
+            prevHeightPt = prevPageHeightPt,
+            nextWidthPt = nextPageWidthPt,
+            nextHeightPt = nextPageHeightPt,
+          )
+        } else null
 
-        val offsetX = (safeDisplayW * 0.5f) - (focalPageX * scale)
-        val offsetY = (safeDisplayH * 0.5f) - (focalPageY * scale)
+        val (offsetX, offsetY) = if (pageLayoutMode == PageLayoutMode.SINGLE_PAGE && singleMetrics != null) {
+          val swipeShiftPx = SinglePageSwipeTransitionEngine.denormalizeProgressToOffsetPx(
+            normalizedProgress = singlePageTransitionProgress,
+            metrics = singleMetrics,
+          )
+          (singleMetrics.activeCenteredX + swipeShiftPx) to singleMetrics.activeCenteredY
+        } else {
+          // Project the host device's viewport center into page coordinates so pan & zoom synchronize seamlessly
+          val focalPageX = if (hostCanvasWidthPx > 0f && hostViewport.scale > 0f) {
+            ((hostCanvasWidthPx * 0.5f) - hostViewport.offsetX) / hostViewport.scale
+          } else {
+            safePageW * 0.5f
+          }
+          val focalPageY = if (hostCanvasHeightPx > 0f && hostViewport.scale > 0f) {
+            ((hostCanvasHeightPx * 0.5f) - hostViewport.offsetY) / hostViewport.scale
+          } else {
+            safePageH * 0.5f
+          }
+          ((safeDisplayW * 0.5f) - (focalPageX * scale)) to ((safeDisplayH * 0.5f) - (focalPageY * scale))
+        }
 
         ExternalDisplayViewportResult(
           scale = scale,
@@ -365,18 +609,35 @@ object ExternalDisplayEngine {
           isZoomSynchronizedWithHost = true,
           isLockedTo100Percent = false,
           aspectRatioPreserved = true,
+          zoomPercent = zoomPercent,
+          pageLayoutMode = pageLayoutMode,
+          singlePageMetrics = singleMetrics,
         )
       }
 
       ExternalDisplayMode.LOCKED,
       ExternalDisplayMode.DUPLICATE,
       -> {
-        // Mode 2 (Locked): Lock shared-screen zoom to exactly 100% (1.0x full-page fit), centered without stretching.
+        // Mode 2 (Locked): Lock shared-screen zoom to exactly 100% (1.0x full-page fit),
+        // ALWAYS using Single Page Mode centered without stretching, while syncing smooth horizontal turns.
         val scale = baseFitScale
-        val renderedW = safePageW * scale
-        val renderedH = safePageH * scale
-        val offsetX = (safeDisplayW - renderedW) * 0.5f
-        val offsetY = (safeDisplayH - renderedH) * 0.5f
+        val singleMetrics = SinglePageSwipeTransitionEngine.computeMetrics(
+          viewWidthPx = safeDisplayW,
+          viewHeightPx = safeDisplayH,
+          scale = scale,
+          activeWidthPt = safePageW,
+          activeHeightPt = safePageH,
+          prevWidthPt = prevPageWidthPt,
+          prevHeightPt = prevPageHeightPt,
+          nextWidthPt = nextPageWidthPt,
+          nextHeightPt = nextPageHeightPt,
+        )
+        val swipeShiftPx = SinglePageSwipeTransitionEngine.denormalizeProgressToOffsetPx(
+          normalizedProgress = singlePageTransitionProgress,
+          metrics = singleMetrics,
+        )
+        val offsetX = singleMetrics.activeCenteredX + swipeShiftPx
+        val offsetY = singleMetrics.activeCenteredY
 
         ExternalDisplayViewportResult(
           scale = scale,
@@ -387,6 +648,9 @@ object ExternalDisplayEngine {
           isZoomSynchronizedWithHost = false,
           isLockedTo100Percent = true,
           aspectRatioPreserved = true,
+          zoomPercent = 100,
+          pageLayoutMode = PageLayoutMode.SINGLE_PAGE,
+          singlePageMetrics = singleMetrics,
         )
       }
     }
@@ -430,10 +694,12 @@ object ExternalDisplayEngine {
     pageHeightPt: Float,
   ): Float {
     if (hostCanvasWidthPx <= 0f || hostCanvasHeightPx <= 0f) return 0f
-    val marginPx = 48f
-    val availW = (hostCanvasWidthPx - marginPx * 2f).coerceAtLeast(64f)
-    val availH = (hostCanvasHeightPx - marginPx * 2f).coerceAtLeast(64f)
-    return min(availW / pageWidthPt, availH / pageHeightPt)
+    return ViewportController.computeFitScale(
+      viewWidthPx = hostCanvasWidthPx,
+      viewHeightPx = hostCanvasHeightPx,
+      pageWidthPt = pageWidthPt,
+      pageHeightPt = pageHeightPt,
+    )
   }
 
   /**

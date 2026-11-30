@@ -19,12 +19,37 @@ class ViewportController(
 
   fun fitToPage(viewWidthPx: Float, viewHeightPx: Float, pageWidthPt: Float, pageHeightPt: Float, marginPx: Float = 48f) {
     if (viewWidthPx <= 0f || viewHeightPx <= 0f || pageWidthPt <= 0f || pageHeightPt <= 0f) return
-    val availW = (viewWidthPx - marginPx * 2f).coerceAtLeast(64f)
-    val availH = (viewHeightPx - marginPx * 2f).coerceAtLeast(64f)
-    val scale = minOf(availW / pageWidthPt, availH / pageHeightPt).coerceIn(minScale, maxScale)
+    val scale = computeFitScale(
+      viewWidthPx = viewWidthPx,
+      viewHeightPx = viewHeightPx,
+      pageWidthPt = pageWidthPt,
+      pageHeightPt = pageHeightPt,
+      marginPx = marginPx,
+      minScale = minScale,
+      maxScale = maxScale,
+    )
     val offsetX = (viewWidthPx - pageWidthPt * scale) / 2f
     val offsetY = (viewHeightPx - pageHeightPt * scale) / 2f
     state = ViewportState(scale = scale, offsetX = offsetX, offsetY = offsetY)
+  }
+
+  companion object {
+    fun computeFitScale(
+      viewWidthPx: Float,
+      viewHeightPx: Float,
+      pageWidthPt: Float,
+      pageHeightPt: Float,
+      marginPx: Float = 48f,
+      minScale: Float = 0.35f,
+      maxScale: Float = 6.0f,
+    ): Float {
+      if (viewWidthPx <= 0f || viewHeightPx <= 0f || pageWidthPt <= 0f || pageHeightPt <= 0f) {
+        return 1.0f
+      }
+      val availW = (viewWidthPx - marginPx * 2f).coerceAtLeast(64f)
+      val availH = (viewHeightPx - marginPx * 2f).coerceAtLeast(64f)
+      return minOf(availW / pageWidthPt, availH / pageHeightPt).coerceIn(minScale, maxScale)
+    }
   }
 
   fun fitToRect(

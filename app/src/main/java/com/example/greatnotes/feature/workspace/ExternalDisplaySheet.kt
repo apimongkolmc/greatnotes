@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tv
@@ -64,8 +65,10 @@ fun ExternalDisplaySheet(
   displayState: ExternalDisplayManagerState,
   selectedMode: ExternalDisplayMode,
   lockScreenEnabled: Boolean,
+  horizontalCastingEnabled: Boolean = false,
   onSelectMode: (ExternalDisplayMode) -> Unit,
   onToggleLockScreen: (Boolean) -> Unit,
+  onToggleHorizontalCasting: (Boolean) -> Unit = {},
   onSelectDestination: (Int) -> Unit,
   onRefreshDisplays: () -> Unit,
   onOpenSystemCastSettings: () -> Unit,
@@ -104,7 +107,7 @@ fun ExternalDisplaySheet(
               fontWeight = FontWeight.Bold,
             )
             Text(
-              text = "Activates automatically when a display or app screen share connects • ${ExternalDisplayEngine.DEFAULT_PREFERRED_WIDTH}×${ExternalDisplayEngine.DEFAULT_PREFERRED_HEIGHT} (16:9)",
+              text = "Activates automatically in Portrait or Landscape when a display or app screen share connects",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -290,7 +293,7 @@ fun ExternalDisplaySheet(
             )
             if (isLockScreenAvailable) {
               Text(
-                text = "Keep the shared display showing only Greatnotes (freezing the last frame with a FROZEN badge on the right side) when you minimize Greatnotes, switch apps, or leave the editor.",
+                text = "Keep the shared display showing only Greatnotes with a redesigned bottom-right \"Freezing\" badge while Greatnotes is minimized, switched away from, or outside the editor.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -316,6 +319,76 @@ fun ExternalDisplaySheet(
         }
       }
 
+      // Horizontal Casting Setting (Optional 4-step horizontal startup for Default & Locked modes)
+      Surface(
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("cast_view_horizontal_casting_card"),
+        shape = RoundedCornerShape(16.dp),
+        color = if (isLockScreenAvailable && horizontalCastingEnabled) {
+          MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+        } else {
+          MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(
+          width = 1.dp,
+          color = if (isLockScreenAvailable && horizontalCastingEnabled) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+          } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+          },
+        ),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.ScreenRotation,
+            contentDescription = null,
+            tint = if (isLockScreenAvailable) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            },
+          )
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Horizontal Casting",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = if (isLockScreenAvailable) {
+                MaterialTheme.colorScheme.onSurface
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+            )
+            Text(
+              text = if (isLockScreenAvailable) {
+                "Rotate phone horizontally while mirroring, confirm horizontal mode (up to 8 retries), start Screen Sharing with a Document Loading Screen, unlock back to portrait after 1s, then load notes."
+              } else {
+                "Not available in Duplicate mode."
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = isLockScreenAvailable && horizontalCastingEnabled,
+            onCheckedChange = { enabled ->
+              if (isLockScreenAvailable) {
+                onToggleHorizontalCasting(enabled)
+              }
+            },
+            enabled = isLockScreenAvailable,
+            modifier = Modifier.testTag("cast_view_horizontal_casting_switch"),
+          )
+        }
+      }
+
       if (displayState.statusNote != null) {
         Surface(
           modifier = Modifier.fillMaxWidth(),
@@ -326,6 +399,23 @@ fun ExternalDisplaySheet(
             text = displayState.statusNote,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onTertiaryContainer,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+          )
+        }
+      }
+
+      if (displayState.orientationLimitationNote != null) {
+        Surface(
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("cast_view_orientation_limitation_note"),
+          shape = RoundedCornerShape(12.dp),
+          color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+        ) {
+          Text(
+            text = displayState.orientationLimitationNote,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
           )
         }
@@ -366,17 +456,17 @@ fun ExternalDisplaySheet(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Text(
+            text = "• Portrait & Landscape Support: Cast View works in both Portrait and Landscape by default. Enable \"Horizontal Casting\" above to run the 4-step horizontal rotation sequence when opening notes in Default or Locked mode.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
             text = "• Screen Sharing to Another App: Uses the same Cast View modes and displays status as \"${ExternalDisplayEngine.APP_SCREEN_SHARING_STATUS_NAME}\".",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Text(
-            text = "• Resolution & Aspect Ratio: Targets 1920 × 1080 (16:9 Full HD) by default and adapts to the receiver's supported resolution while preserving document aspect ratio without stretching.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Text(
-            text = "• Lock Screen & Background Lifecycle: In Default and Locked modes, enabling Lock Screen freezes the last rendered Greatnotes frame with a right-side FROZEN indicator when leaving the editor or backgrounding Greatnotes on presentation displays. When Lock Screen is disabled, Cast View suspends and clears its presentation surface in the background so no stale frame remains visible.",
+            text = "• Lock Screen & Freezing Badge: In Default and Locked modes, enabling Lock Screen freezes the last rendered Greatnotes frame when leaving the editor or backgrounding Greatnotes with a frosted bottom-right \"Freezing\" badge.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

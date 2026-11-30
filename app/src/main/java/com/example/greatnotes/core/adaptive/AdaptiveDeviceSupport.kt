@@ -76,6 +76,35 @@ enum class DensityBucket(val label: String, val scaleFactor: Float) {
   CUSTOM("Custom DPI", 1.0f),
 }
 
+/**
+ * Granular screen-width classification covering compact, small, regular, large, and XL phones
+ * alongside portrait and landscape tablets and larger displays.
+ */
+enum class ScreenWidthTier {
+  COMPACT_PHONE,             // < 360.dp (or font-scaled effective width < 330.dp)
+  SMALL_PHONE,               // 360.dp .. < 390.dp
+  REGULAR_PHONE,             // 390.dp .. < 430.dp
+  LARGE_XL_PHONE,            // 430.dp .. < 600.dp
+  TABLET_PORTRAIT,           // 600.dp .. < 840.dp (or tablet in portrait orientation)
+  TABLET_LANDSCAPE_OR_LARGE, // >= 840.dp (tablet landscape, Chromebook, external display)
+}
+
+/**
+ * Responsive Editor Toolbar layout mode required by Section 4:
+ * - [PHONE_INLINE_LEFT_OF_SHARE]: Phone layout — toolbar selectors (Lasso, Pen & Tools, Utilities)
+ *   placed immediately to the LEFT of the Share button in the document-name bar.
+ * - [TABLET_PORTRAIT_BELOW_TOP_BAR]: Tablet layout (Portrait) — toolbar selectors placed in a
+ *   separate horizontal bar directly BELOW the document-name bar.
+ * - [TABLET_LANDSCAPE_RIGHT_SIDE_OF_TOP_BAR]: Tablet layout (Landscape) — toolbar selectors placed
+ *   on the RIGHT side of the document-name bar (to the left of Share), keeping Document Name and
+ *   Share in their existing positions without overlapping.
+ */
+enum class EditorToolbarLayoutMode {
+  PHONE_INLINE_LEFT_OF_SHARE,
+  TABLET_PORTRAIT_BELOW_TOP_BAR,
+  TABLET_LANDSCAPE_RIGHT_SIDE_OF_TOP_BAR,
+}
+
 @Immutable
 data class AdaptiveWindowProfile(
   val widthDp: Float,
@@ -86,6 +115,8 @@ data class AdaptiveWindowProfile(
   val densityBucket: DensityBucket,
   val widthSizeClass: WindowWidthSizeClass,
   val heightSizeClass: WindowHeightSizeClass,
+  val screenWidthTier: ScreenWidthTier,
+  val editorToolbarLayoutMode: EditorToolbarLayoutMode,
   val formFactor: DeviceFormFactor,
   val navigationLayout: NavigationLayoutType,
   val isLandscape: Boolean,
@@ -96,8 +127,10 @@ data class AdaptiveWindowProfile(
   val isCompactWidth: Boolean,
   val isCompactHeight: Boolean,
   val isExpandedWidth: Boolean,
+  val isCompactOrSmallPhone: Boolean,
   val horizontalContentPaddingDp: Dp,
   val libraryGridMinCardWidthDp: Dp,
+  val libraryGridSpacingDp: Dp,
   val sidebarWidthDp: Dp,
   val inlinePersistentSidebar: Boolean,
   val minInteractiveTargetDp: Dp,
@@ -110,12 +143,27 @@ data class AdaptiveWindowProfile(
   val isTv: Boolean get() = isTelevision
   val densityScale: Float get() = density
   val typographyScaleFactor: Float get() = uiTypographyScale
+  val effectiveFontAdjustedWidthDp: Float get() = widthDp / fontScale.coerceAtLeast(1.0f)
   val aspectRatio: Float
     get() {
       val minDim = minOf(widthDp, heightDp)
       val maxDim = maxOf(widthDp, heightDp)
       return if (minDim > 0f) maxDim / minDim else 1f
     }
+
+  /**
+   * True for Tablets, unfolded Foldables, Chromebooks / Googlebooks, Desktops, Android TV,
+   * External Monitors, and any high-DPI / large-width layout where the first row hosts
+   * `[Lasso][Tools][Utilities][Record]` to the left of Hamburger and the second row shows Document Tabs.
+   */
+  val useTabletTopBarAndTabs: Boolean
+    get() = AdaptiveWindowProfileEngine.shouldUseTabletTopBarAndTabs(
+      widthDp = widthDp,
+      heightDp = heightDp,
+      formFactor = formFactor,
+      isDesktopOrChromebook = isDesktopOrChromebook,
+      densityDpi = densityDpi,
+    )
 }
 
 val LocalAdaptiveWindowProfile = compositionLocalOf {
@@ -159,6 +207,131 @@ object AdaptiveWindowProfileEngine {
     densityDpi in 401..560 -> DensityBucket.XXHDPI
     densityDpi > 560 -> DensityBucket.XXXHDPI
     else -> DensityBucket.CUSTOM
+  }
+
+  fun classifyScreenWidthTier(
+    widthDp: Float,
+    heightDp: Float,
+    fontScale: Float = 1.0f,
+  ): ScreenWidthTier {
+    val effectiveW = widthDp / fontScale.coerceAtLeast(1.0f)
+    val minDim = minOf(widthDp, heightDp)
+    val isLandscape = widthDp > heightDp
+    return when {
+      widthDp >= 840f && (minDim >= 480f || isLandscape) -> ScreenWidthTier.TABLET_LANDSCAPE_OR_LARGE
+      widthDp >= 600f && minDim >= 520f -> {
+        if (isLandscape) ScreenWidthTier.TABLET_LANDSCAPE_OR_LARGE else ScreenWidthTier.TABLET_PORTRAIT
+      }
+      widthDp < 360f || effectiveW < 325f -> ScreenWidthTier.COMPACT_PHONE
+      widthDp < 390f || effectiveW < 360f -> ScreenWidthTier.SMALL_PHONE
+      widthDp < 430f -> ScreenWidthTier.REGULAR_PHONE
+      else -> ScreenWidthTier.LARGE_XL_PHONE
+    }
+  }
+
+  /**
+   * Determines the responsive Editor Toolbar layout mode based on actual available window dimensions,
+   * orientation, and device form factor (never relying on DPI alone):
+   * - Tablet / Large display in Landscape -> [EditorToolbarLayoutMode.TABLET_LANDSCAPE_RIGHT_SIDE_OF_TOP_BAR]
+   * - Tablet / Large display in Portrait  -> [EditorToolbarLayoutMode.TABLET_PORTRAIT_BELOW_TOP_BAR]
+   * - Phone (Compact, Small, Regular, Large, XL, portrait or landscape) -> [EditorToolbarLayoutMode.PHONE_INLINE_LEFT_OF_SHARE]
+   */
+  fun resolveEditorToolbarLayoutMode(
+    widthDp: Float,
+    heightDp: Float,
+    formFactor: DeviceFormFactor,
+  ): EditorToolbarLayoutMode {
+    val minDim = minOf(widthDp, heightDp)
+    val isLandscape = widthDp > heightDp
+    val isTabletOrLargerWindow = when (formFactor) {
+      DeviceFormFactor.TABLET,
+      DeviceFormFactor.FOLDABLE,
+      DeviceFormFactor.CHROMEBOOK_DESKTOP,
+      DeviceFormFactor.ANDROID_TV,
+      DeviceFormFactor.EXTERNAL_MONITOR,
+      -> widthDp >= 600f && heightDp >= 480f
+      DeviceFormFactor.PHONE -> minDim >= 600f
+    }
+
+    return when {
+      isTabletOrLargerWindow && isLandscape -> EditorToolbarLayoutMode.TABLET_LANDSCAPE_RIGHT_SIDE_OF_TOP_BAR
+      isTabletOrLargerWindow && !isLandscape -> EditorToolbarLayoutMode.TABLET_PORTRAIT_BELOW_TOP_BAR
+      else -> EditorToolbarLayoutMode.PHONE_INLINE_LEFT_OF_SHARE
+    }
+  }
+
+  /**
+   * Determines whether the editor should use the Tablet / Chromebook ("Googlebook") / High-DPI layout:
+   * - Row 1: `[Back] [Document Title] [Lasso] [Tools] [Utilities] [Record] [Hamburger ☰] [Share]`
+   * - Row 2: Document Tabs strip instead of Category Selection bar.
+   *
+   * Applies to tablets (`smallestWidth >= 600dp` or `widthDp >= 600dp && heightDp >= 480dp`),
+   * unfolded foldables, Chromebooks / Googlebooks, Android TV, external monitors, and any display
+   * configured with higher-than-tablet effective width/DPI.
+   */
+  fun shouldUseTabletTopBarAndTabs(
+    widthDp: Float,
+    heightDp: Float,
+    formFactor: DeviceFormFactor,
+    isDesktopOrChromebook: Boolean = false,
+    densityDpi: Int = 420,
+  ): Boolean {
+    if (isDesktopOrChromebook) return true
+    val minDim = minOf(widthDp, heightDp)
+    if (minDim >= 600f) return true
+    if (widthDp >= 600f && heightDp >= 480f) return true
+    return when (formFactor) {
+      DeviceFormFactor.TABLET,
+      DeviceFormFactor.FOLDABLE,
+      DeviceFormFactor.CHROMEBOOK_DESKTOP,
+      DeviceFormFactor.ANDROID_TV,
+      DeviceFormFactor.EXTERNAL_MONITOR,
+      -> widthDp >= 560f
+      DeviceFormFactor.PHONE -> false
+    }
+  }
+
+  /**
+   * Formats the Library folder & note count string cleanly for any screen width tier so it never
+   * consumes excessive width or pushes action buttons off-screen.
+   */
+  fun formatLibrarySummaryCount(
+    folderCount: Int,
+    noteCount: Int,
+    widthTier: ScreenWidthTier,
+  ): String {
+    val noteWord = if (noteCount == 1) "note" else "notes"
+    val folderWord = if (folderCount == 1) "folder" else "folders"
+    return when (widthTier) {
+      ScreenWidthTier.COMPACT_PHONE -> {
+        if (folderCount == 0) "$noteCount $noteWord"
+        else "$folderCount $folderWord • $noteCount $noteWord"
+      }
+      else -> "$folderCount $folderWord • $noteCount $noteWord"
+    }
+  }
+
+  fun formatLibrarySummaryCount(
+    folderCount: Int,
+    noteCount: Int,
+    widthDp: Float,
+    fontScale: Float = 1.0f,
+  ): String {
+    val safeFontScale = fontScale.coerceAtLeast(0.85f)
+    val effectiveWidthDp = widthDp / safeFontScale
+    if (effectiveWidthDp < 300f) {
+      return if (folderCount == 0) "${noteCount}N" else "${folderCount}F • ${noteCount}N"
+    }
+    val tier = classifyScreenWidthTier(
+      widthDp = widthDp,
+      heightDp = maxOf(widthDp * 1.6f, 640f),
+      fontScale = fontScale,
+    )
+    return formatLibrarySummaryCount(
+      folderCount = folderCount,
+      noteCount = noteCount,
+      widthTier = tier,
+    )
   }
 
   fun detectFormFactor(
@@ -235,6 +408,19 @@ object AdaptiveWindowProfileEngine {
     val isExpandedWidth = widthClass == WindowWidthSizeClass.EXPANDED ||
       (widthClass == WindowWidthSizeClass.MEDIUM && safeWidth >= 640f)
 
+    val screenWidthTier = classifyScreenWidthTier(
+      widthDp = safeWidth,
+      heightDp = safeHeight,
+      fontScale = safeFontScale,
+    )
+    val editorToolbarLayoutMode = resolveEditorToolbarLayoutMode(
+      widthDp = safeWidth,
+      heightDp = safeHeight,
+      formFactor = formFactor,
+    )
+    val isCompactOrSmallPhone = screenWidthTier == ScreenWidthTier.COMPACT_PHONE ||
+      screenWidthTier == ScreenWidthTier.SMALL_PHONE
+
     // Use NavigationRail on Medium/Expanded width OR on Compact height (landscape phone) so bottom bar doesn't eat vertical space
     val navigationLayout = when {
       (isTelevision || resolvedDesktop) && safeWidth >= 1040f && !isCompactHeight -> NavigationLayoutType.PERMANENT_DRAWER
@@ -246,16 +432,27 @@ object AdaptiveWindowProfileEngine {
       isTelevision -> 40.dp
       safeWidth >= 1200f -> 36.dp
       isExpandedWidth -> 24.dp
-      isCompactWidth && safeWidth < 360f -> 10.dp
+      screenWidthTier == ScreenWidthTier.COMPACT_PHONE -> 10.dp
+      screenWidthTier == ScreenWidthTier.SMALL_PHONE -> 12.dp
       else -> 16.dp
     }
 
+    // Responsive grid minimum card width so 2 balanced columns always fit on compact/small/regular/XL phones
+    // and 3–6 columns fit on portrait/landscape tablets and large displays without cramping or stretching
     val gridMinCardWidth = when {
       isTelevision -> 228.dp
-      safeWidth >= 1100f -> 208.dp
-      isExpandedWidth -> 182.dp
-      safeWidth < 360f -> 144.dp
+      safeWidth >= 1100f -> 204.dp
+      isExpandedWidth -> 178.dp
+      safeWidth < 345f -> 124.dp
+      safeWidth < 380f -> 136.dp
+      safeWidth < 430f -> 152.dp
       else -> 164.dp
+    }
+
+    val gridSpacing = when {
+      isCompactOrSmallPhone -> 10.dp
+      isCompactWidth -> 12.dp
+      else -> 14.dp
     }
 
     val sidebarWidth = when {
@@ -290,6 +487,8 @@ object AdaptiveWindowProfileEngine {
       densityBucket = densityBucket,
       widthSizeClass = widthClass,
       heightSizeClass = heightClass,
+      screenWidthTier = screenWidthTier,
+      editorToolbarLayoutMode = editorToolbarLayoutMode,
       formFactor = formFactor,
       navigationLayout = navigationLayout,
       isLandscape = isLandscape,
@@ -300,8 +499,10 @@ object AdaptiveWindowProfileEngine {
       isCompactWidth = isCompactWidth,
       isCompactHeight = isCompactHeight,
       isExpandedWidth = isExpandedWidth,
+      isCompactOrSmallPhone = isCompactOrSmallPhone,
       horizontalContentPaddingDp = horizontalPadding,
       libraryGridMinCardWidthDp = gridMinCardWidth,
+      libraryGridSpacingDp = gridSpacing,
       sidebarWidthDp = sidebarWidth,
       inlinePersistentSidebar = inlinePersistentSidebar,
       minInteractiveTargetDp = minInteractiveTarget,

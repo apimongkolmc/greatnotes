@@ -1,5 +1,8 @@
 package com.example.greatnotes.core.rendering
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -12,6 +15,7 @@ import android.os.Build
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.VelocityTracker
 import android.view.View
 import com.example.greatnotes.core.adaptive.WorkspaceKeyShortcutResolver
 import com.example.greatnotes.core.adaptive.WorkspaceShortcutAction
@@ -90,6 +94,22 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   private var cachedBitmapScale: Float = 1.5f
   private var cacheDirty: Boolean = true
 
+  // Bounded 2-slot pre-rendered bitmap cache for adjacent pages (low memory, 60fps swipes on low-end devices)
+  private var prevNeighborCacheKey: String? = null
+  private var prevNeighborCacheBitmap: Bitmap? = null
+  private var nextNeighborCacheKey: String? = null
+  private var nextNeighborCacheBitmap: Bitmap? = null
+
+  // Smooth Single Page Mode swipe animation & velocity tracking state
+  private var velocityTracker: VelocityTracker? = null
+  private var singlePageTransitionAnimator: ValueAnimator? = null
+  private var continuousSettleAnimator: ValueAnimator? = null
+  private var animatingTargetDelta: Int = 0
+  private var animatingTargetOffsetPx: Float = 0f
+  private var lastEmittedTransitionProgress: Float = 0f
+  private var multiPanVelocityX: Float = 0f
+  private var lastMultiPanEventTimeMs: Long = 0L
+
   // Active wet-ink state
   private val activePoints = ArrayList<StrokePoint>(256)
   private var activeStrokeStartMs: Long = 0L
@@ -134,6 +154,8 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   private var activeEdgeDragDirection: EdgeDragDirection = EdgeDragDirection.NONE
   private var activeEdgeDragProgress: Float = 0f
   private var lastStylusTimeMs: Long = 0L
+  private var lastPageNavigationAtMs: Long = 0L
+  private var lastWheelPageNavAtMs: Long = 0L
 
   // Inline Laser Pointer ephemeral state (page-space coordinates, never saved)
   private var isLaserActive: Boolean = false
@@ -189,6 +211,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   var onZoomInteraction: ((ViewportState) -> Unit)? = null
   var onPageNavigationGesture: ((Int) -> Unit)? = null
   var onContinuousPageChanged: ((newPageIndex: Int, syncedViewport: ViewportState) -> Unit)? = null
+  var onSinglePageTransitionProgressChanged: ((progress: Float, committedTargetPageIndex: Int?) -> Unit)? = null
   var onPagePanInteraction: (() -> Unit)? = null
   var onEdgeDragProgress: ((EdgeDragDirection, Float) -> Unit)? = null
   var onEdgeDragCommit: ((EdgeDragDirection) -> Unit)? = null
@@ -199,6 +222,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   var onHyperlinkActivated: ((HyperlinkObject) -> Unit)? = null
   var onTapeToggled: ((String) -> Unit)? = null
   var onShortcutAction: ((WorkspaceShortcutAction) -> Unit)? = null
+  var onCanvasSizeChanged: ((Int, Int) -> Unit)? = null
 
   private val holdToShapeRunnable = Runnable {
     if (isDrawingStroke && snappedPreviewShape == null && activePoints.size >= 6) {
@@ -309,6 +333,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
       override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
         didScaleDuringMultiTouch = true
+        interruptActivePageTransition(preserveCarryoverForDrag = false)
         resetEdgeDragPreview()
         return true
       }
@@ -317,6 +342,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
         didScaleDuringMultiTouch = true
         if (isDrawingStroke || isLaserActive) cancelActiveGesture()
         viewport.zoomAround(detector.scaleFactor, detector.focusX, detector.focusY)
+        applyZoomAdjustment()
         onViewportChanged?.invoke(viewport.state)
         onZoomInteraction?.invoke(viewport.state)
         invalidate()
@@ -324,6 +350,32 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       }
     },
   )
+
+  private fun currentPageLayoutMode(): PageLayoutMode {
+    if (isInfiniteCanvas) return PageLayoutMode.CONTINUOUS_HORIZONTAL
+    return PageNavigationEngine.resolvePageLayoutMode(
+      scale = viewport.state.scale,
+      viewWidthPx = width.toFloat(),
+      viewHeightPx = height.toFloat(),
+      pageWidthPt = pageWidthPt,
+      pageHeightPt = pageHeightPt,
+    )
+  }
+
+  private fun applyZoomAdjustment() {
+    if (isInfiniteCanvas || width <= 0 || height <= 0) return
+    val adjusted = PageNavigationEngine.adjustViewportAfterZoom(
+      newViewport = viewport.state,
+      viewWidthPx = width.toFloat(),
+      viewHeightPx = height.toFloat(),
+      pageWidthPt = pageWidthPt,
+      pageHeightPt = pageHeightPt,
+      isInfiniteCanvas = false,
+    )
+    if (adjusted != viewport.state) {
+      viewport.restore(adjusted)
+    }
+  }
 
   init {
     isFocusable = true
@@ -378,9 +430,14 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       cacheDirty = true
     }
 
-    // Do not overwrite live viewport if the page change was initiated by continuous scroll inside this View
-    val shouldApplySavedViewport = (resetViewport && pageIdChangedFromExternal && !isPanning) || dimensionsChanged
+    // Do not overwrite live viewport if the page change was initiated by continuous scroll or swipe animation inside this View
+    val isTransitionOrPanActive = isPanning || singlePageTransitionAnimator != null
+    val shouldApplySavedViewport = (resetViewport && pageIdChangedFromExternal && !isTransitionOrPanActive) || dimensionsChanged
     if (shouldApplySavedViewport) {
+      if (singlePageTransitionAnimator != null && pageIdChangedFromExternal) {
+        cancelAnimatorsOnly()
+        emitSinglePageTransitionProgress(0f, force = true)
+      }
       hasInitializedViewport = false
       if (savedViewport != null && savedViewport.scale > 0f && (savedViewport.offsetX != 0f || savedViewport.offsetY != 0f)) {
         if (width > 0 && height > 0 && !isInfiniteCanvas) {
@@ -407,6 +464,36 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     ) {
       invalidate()
     }
+  }
+
+  /**
+   * Smoothly animates to an adjacent page (`delta = +1` or `-1`) in Single Page Mode (`<= 100%` zoom)
+   * for header arrows, contextual bar buttons, keyboard shortcuts, and mouse wheel navigation.
+   *
+   * Returns `true` when handled with a smooth horizontal slide animation; returns `false` when
+   * immediate ViewModel navigation should be used instead (Continuous Mode, Whiteboard, or out-of-range).
+   */
+  fun animateNavigateToAdjacentPage(delta: Int): Boolean {
+    if (isInfiniteCanvas || width <= 0 || height <= 0 || (delta != 1 && delta != -1)) return false
+    if (currentPageLayoutMode() != PageLayoutMode.SINGLE_PAGE) return false
+
+    // Finalize any in-flight transition cleanly so rapid repeated taps step smoothly page-by-page
+    if (singlePageTransitionAnimator != null) {
+      interruptActivePageTransition(preserveCarryoverForDrag = false)
+    }
+
+    val targetIndex = activePageIndex + delta
+    if (targetIndex !in 0 until totalPageCount) return false
+
+    val metrics = currentSinglePageMetrics()
+    val targetOffsetPx = if (delta > 0) -metrics.forwardStridePx else metrics.backwardStridePx
+    lastPageNavigationAtMs = System.currentTimeMillis()
+    animateSinglePageToOffset(
+      targetOffsetPx = targetOffsetPx,
+      targetDelta = delta,
+      durationMs = SinglePageSwipeTransitionEngine.PROGRAMMATIC_TURN_DURATION_MS,
+    )
+    return true
   }
 
   private fun initializeDefaultViewport(w: Float, h: Float) {
@@ -468,6 +555,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
         fitToContent()
       } else {
         viewport.fitToWidth(width.toFloat(), height.toFloat(), pageWidthPt, pageHeightPt)
+        applyZoomAdjustment()
         hasInitializedViewport = true
         onViewportChanged?.invoke(viewport.state)
         onZoomInteraction?.invoke(viewport.state)
@@ -479,6 +567,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   fun zoomBy(factor: Float) {
     if (width > 0 && height > 0) {
       viewport.zoomAround(factor, width / 2f, height / 2f)
+      applyZoomAdjustment()
       onViewportChanged?.invoke(viewport.state)
       onZoomInteraction?.invoke(viewport.state)
       invalidate()
@@ -488,9 +577,24 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   fun setZoomScale(targetScale: Float) {
     if (width > 0 && height > 0) {
       viewport.setScaleAround(targetScale, width / 2f, height / 2f)
+      applyZoomAdjustment()
       onViewportChanged?.invoke(viewport.state)
       onZoomInteraction?.invoke(viewport.state)
       invalidate()
+    }
+  }
+
+  /**
+   * Resets zoom to exactly 100%:
+   * - Paged documents: full-page fit centered in Single Page Mode (`<= 100%`).
+   * - Infinite whiteboards: 1.0x world scale.
+   */
+  fun resetTo100Percent() {
+    if (width <= 0 || height <= 0) return
+    if (isInfiniteCanvas) {
+      setZoomScale(1.0f)
+    } else {
+      fitToPage()
     }
   }
 
@@ -535,13 +639,57 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
     super.onSizeChanged(w, h, oldw, oldh)
     if (w > 0 && h > 0) {
+      onCanvasSizeChanged?.invoke(w, h)
       if (!hasInitializedViewport) {
         initializeDefaultViewport(w.toFloat(), h.toFloat())
         onViewportChanged?.invoke(viewport.state)
-      } else if (!isInfiniteCanvas) {
-        // Keep current zoom level and re-align cleanly on orientation / window size change
+      } else if (isInfiniteCanvas) {
+        if (oldw > 0 && oldh > 0 && (oldw != w || oldh != h)) {
+          val cur = viewport.state
+          val safeScale = cur.scale.coerceAtLeast(0.15f)
+          val focalWorldX = ((oldw * 0.5f) - cur.offsetX) / safeScale
+          val focalWorldY = ((oldh * 0.5f) - cur.offsetY) / safeScale
+          viewport.restore(
+            ViewportState(
+              scale = cur.scale,
+              offsetX = (w * 0.5f) - (focalWorldX * safeScale),
+              offsetY = (h * 0.5f) - (focalWorldY * safeScale),
+            ),
+          )
+          onViewportChanged?.invoke(viewport.state)
+        }
+      } else {
+        // Preserve relative zoom percentage (e.g., 100% stays 100%, 150% stays 150%) and focal reading
+        // center across portrait-to-landscape orientation transitions and window resizes.
+        val candidateViewport = if (oldw > 0 && oldh > 0 && (oldw != w || oldh != h)) {
+          val cur = viewport.state
+          val oldFit = PageNavigationEngine.computeFitToPageScale(
+            viewWidthPx = oldw.toFloat(),
+            viewHeightPx = oldh.toFloat(),
+            pageWidthPt = pageWidthPt,
+            pageHeightPt = pageHeightPt,
+          )
+          val newFit = PageNavigationEngine.computeFitToPageScale(
+            viewWidthPx = w.toFloat(),
+            viewHeightPx = h.toFloat(),
+            pageWidthPt = pageWidthPt,
+            pageHeightPt = pageHeightPt,
+          )
+          val relativeZoom = (cur.scale / oldFit.coerceAtLeast(0.01f)).coerceIn(0.35f, 6.0f)
+          val newScale = (newFit * relativeZoom).coerceIn(viewport.minScale, viewport.maxScale)
+          val safeOldScale = cur.scale.coerceAtLeast(0.01f)
+          val focalPageX = ((oldw * 0.5f) - cur.offsetX) / safeOldScale
+          val focalPageY = ((oldh * 0.5f) - cur.offsetY) / safeOldScale
+          ViewportState(
+            scale = newScale,
+            offsetX = (w * 0.5f) - (focalPageX * newScale),
+            offsetY = (h * 0.5f) - (focalPageY * newScale),
+          )
+        } else {
+          viewport.state
+        }
         val settled = PageNavigationEngine.settleViewportToPageBounds(
-          currentViewport = viewport.state,
+          currentViewport = candidateViewport,
           viewWidthPx = w.toFloat(),
           viewHeightPx = h.toFloat(),
           pageWidthPt = pageWidthPt,
@@ -573,15 +721,32 @@ class GreatnotesCanvasView(context: Context) : View(context) {
           val focusX = event.x.coerceIn(0f, width.toFloat())
           val focusY = event.y.coerceIn(0f, height.toFloat())
           viewport.zoomAround(zoomFactor, focusX, focusY)
+          applyZoomAdjustment()
           onViewportChanged?.invoke(viewport.state)
           onZoomInteraction?.invoke(viewport.state)
           invalidate()
           return true
         }
 
+        val layoutMode = currentPageLayoutMode()
+        if (!isInfiniteCanvas && layoutMode == PageLayoutMode.SINGLE_PAGE) {
+          // Single Page Mode (<= 100%): smoothly animate horizontal page turns on scroll wheel / trackpad
+          val horizontalAxis = if (abs(hScroll) > 0.01f) -hScroll else vScroll
+          val nowMs = System.currentTimeMillis()
+          if (abs(horizontalAxis) > 0.25f && (nowMs - lastWheelPageNavAtMs) >= 220L) {
+            val delta = if (horizontalAxis < 0f) 1 else -1
+            if (animateNavigateToAdjacentPage(delta)) {
+              lastWheelPageNavAtMs = nowMs
+            } else {
+              onPagePanInteraction?.invoke()
+            }
+          }
+          return true
+        }
+
         val scrollStepPx = 68f * resources.displayMetrics.density.coerceIn(0.75f, 4.0f)
-        val (dx, dy) = if (!isInfiniteCanvas && pageNavigationDirection == PageNavigationDirection.HORIZONTAL && abs(hScroll) < 0.01f) {
-          // Map standard vertical mouse wheel to horizontal page scroll when Horizontal navigation is configured
+        val (dx, dy) = if (!isInfiniteCanvas && abs(hScroll) < 0.01f) {
+          // Continuous Horizontal Pages Mode (>= 101%): map mouse wheel cleanly to horizontal scrolling (no vertical page scrolling)
           (vScroll * scrollStepPx) to 0f
         } else {
           (-hScroll * scrollStepPx) to (vScroll * scrollStepPx)
@@ -667,9 +832,16 @@ class GreatnotesCanvasView(context: Context) : View(context) {
         hasFinishedCurrentPanGesture = false
         hasCommittedEdgeDragInGesture = false
         resetEdgeDragPreview()
-        if (shouldPanInstead) {
-          beginSingleTouchPan(event.x, event.y)
+        val wasAnimatingTransition = singlePageTransitionAnimator != null
+        if (shouldPanInstead || wasAnimatingTransition) {
+          // Interrupt any in-flight swipe animation seamlessly (carrying over exact pixel offset!)
+          interruptActivePageTransition(preserveCarryoverForDrag = true)
+          if (shouldPanInstead || wasAnimatingTransition) {
+            beginSingleTouchPan(event.x, event.y)
+            obtainAndResetVelocityTracker(event)
+          }
         } else {
+          cancelAnimatorsOnly()
           requestUnbufferedDispatch(event)
           when (effectiveTool) {
             EditorTool.ERASER -> startErasing(event)
@@ -691,6 +863,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
           isLaserActive -> continueLaserPointer(event)
           lassoDragMode != LassoDragMode.NONE -> continueLassoInteraction(event)
           isPanning -> {
+            velocityTracker?.addMovement(event)
             val dx = event.x - lastPanX
             val dy = event.y - lastPanY
             panMovedDistance += hypot(dx, dy)
@@ -721,40 +894,65 @@ class GreatnotesCanvasView(context: Context) : View(context) {
               finishPanNavigationOrEdgeDrag(
                 totalDx = lastPanX - multiPanStartX,
                 totalDy = lastPanY - multiPanStartY,
+                velocityXPxPerSec = multiPanVelocityX,
                 allowSwipe = !didScaleDuringMultiTouch,
               )
             }
           }
           isPanning && panMovedDistance < 14f -> {
             resetEdgeDragPreview()
-            val px = viewport.screenToPageX(event.x)
-            val py = viewport.screenToPageY(event.y)
-            // First check Study Tape tap so users can peel/hide answers in Read-Only / palm-pan mode
-            val hitTape = pagePayload.tapes.lastOrNull {
-              StrokeGeometry.rectHitTest(StrokeGeometry.tapeBounds(it), px, py, tolerancePt = 6f)
-            }
-            if (hitTape != null) {
-              onTapeToggled?.invoke(hitTape.id)
+            if (!isInfiniteCanvas && currentPageLayoutMode() == PageLayoutMode.SINGLE_PAGE &&
+              abs(currentSinglePageSwipeOffsetPx()) > 0.5f
+            ) {
+              // User tapped to catch a page mid-animation without dragging further -> settle cleanly!
+              val metrics = currentSinglePageMetrics()
+              val decision = SinglePageSwipeTransitionEngine.decideSwipeReleaseOutcome(
+                swipeOffsetPx = currentSinglePageSwipeOffsetPx(),
+                velocityXPxPerSec = 0f,
+                totalDyPx = 0f,
+                activePageIndex = activePageIndex,
+                totalPageCount = totalPageCount,
+                metrics = metrics,
+                density = resources.displayMetrics.density,
+              )
+              animateSinglePageToOffset(
+                targetOffsetPx = decision.targetOffsetPx,
+                targetDelta = decision.targetDelta,
+                durationMs = decision.durationMs,
+              )
             } else {
-              val hitLink = pagePayload.hyperlinks.lastOrNull {
-                StrokeGeometry.rectHitTest(StrokeGeometry.hyperlinkBounds(it), px, py, tolerancePt = 6f)
+              val px = viewport.screenToPageX(event.x)
+              val py = viewport.screenToPageY(event.y)
+              // First check Study Tape tap so users can peel/hide answers in Read-Only / palm-pan mode
+              val hitTape = pagePayload.tapes.lastOrNull {
+                StrokeGeometry.rectHitTest(StrokeGeometry.tapeBounds(it), px, py, tolerancePt = 6f)
               }
-              if (hitLink != null) {
-                onHyperlinkActivated?.invoke(hitLink)
+              if (hitTape != null) {
+                onTapeToggled?.invoke(hitTape.id)
+              } else {
+                val hitLink = pagePayload.hyperlinks.lastOrNull {
+                  StrokeGeometry.rectHitTest(StrokeGeometry.hyperlinkBounds(it), px, py, tolerancePt = 6f)
+                }
+                if (hitLink != null) {
+                  onHyperlinkActivated?.invoke(hitLink)
+                }
               }
             }
           }
           isPanning -> {
             if (!hasFinishedCurrentPanGesture) {
               hasFinishedCurrentPanGesture = true
+              val releaseVelocityX = computeAndRecycleVelocityTrackerX(event)
               finishPanNavigationOrEdgeDrag(
                 totalDx = event.x - panDownX,
                 totalDy = event.y - panDownY,
+                velocityXPxPerSec = releaseVelocityX,
                 allowSwipe = !didScaleDuringMultiTouch,
               )
             }
           }
         }
+        recycleVelocityTracker()
         isPanning = false
         isMultiTouchPanning = false
         didScaleDuringMultiTouch = false
@@ -789,14 +987,15 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     val isOutsidePaper = px < 0f || px > pageWidthPt || py < 0f || py > pageHeightPt
     if (isOutsidePaper) return true
 
-    // For non-stylus finger/mouse touch, starting right on the outer 16dp viewport bezel scrolls
+    // For non-stylus finger/mouse touch, starting right on the outer 16dp horizontal viewport bezel
+    // (or bottom bezel on the final page) allows swipe navigation / edge-drag creation without interfering with ink
     if (!isStylus) {
       val bezelPx = 16f * resources.displayMetrics.density.coerceIn(1f, 3.5f)
-      val atHorizontalBezel = pageNavigationDirection == PageNavigationDirection.HORIZONTAL &&
-        (event.x <= bezelPx || event.x >= width - bezelPx)
-      val atVerticalBezel = pageNavigationDirection == PageNavigationDirection.VERTICAL &&
-        (event.y <= bezelPx || event.y >= height - bezelPx)
-      if (atHorizontalBezel || atVerticalBezel) return true
+      val atHorizontalBezel = event.x <= bezelPx || event.x >= width - bezelPx
+      val atBottomCreationBezel = canCreatePageByEdgeDrag &&
+        pageNavigationDirection == PageNavigationDirection.VERTICAL &&
+        event.y >= height - bezelPx
+      if (atHorizontalBezel || atBottomCreationBezel) return true
     }
 
     return false
@@ -850,6 +1049,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   private fun handleMultiTouchPan(event: MotionEvent) {
     when (event.actionMasked) {
       MotionEvent.ACTION_POINTER_DOWN -> {
+        interruptActivePageTransition(preserveCarryoverForDrag = true)
         isPanning = true
         isMultiTouchPanning = true
         hasFinishedCurrentPanGesture = false
@@ -859,6 +1059,8 @@ class GreatnotesCanvasView(context: Context) : View(context) {
         lastPanY = cy
         multiPanStartX = cx
         multiPanStartY = cy
+        multiPanVelocityX = 0f
+        lastMultiPanEventTimeMs = event.eventTime
         if (gestureStartBoundaryState == null) {
           gestureStartBoundaryState = PageNavigationEngine.captureGestureStartBoundaryState(
             activePageIndex = activePageIndex,
@@ -875,15 +1077,26 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       MotionEvent.ACTION_MOVE -> {
         val cx = centroidX(event)
         val cy = centroidY(event)
+        val dtMs = (event.eventTime - lastMultiPanEventTimeMs).coerceAtLeast(1L)
+        if (dtMs in 1L..250L) {
+          val instantVx = ((cx - lastPanX) / dtMs.toFloat()) * 1000f
+          multiPanVelocityX = multiPanVelocityX * 0.4f + instantVx * 0.6f
+        }
+        lastMultiPanEventTimeMs = event.eventTime
+
         if (isPanning && !scaleDetector.isInProgress) {
-          applyPanStep(
-            dx = cx - lastPanX,
-            dy = cy - lastPanY,
-            totalDx = cx - multiPanStartX,
-            totalDy = cy - multiPanStartY,
-            evaluateEdgeOverscroll = !didScaleDuringMultiTouch,
-          )
-          invalidate()
+          // If this multi-touch gesture already performed pinch-zooming and we are in Single Page Mode,
+          // keep the single page cleanly centered without pan jitter or triggering page navigation mode.
+          if (!(didScaleDuringMultiTouch && currentPageLayoutMode() == PageLayoutMode.SINGLE_PAGE)) {
+            applyPanStep(
+              dx = cx - lastPanX,
+              dy = cy - lastPanY,
+              totalDx = cx - multiPanStartX,
+              totalDy = cy - multiPanStartY,
+              evaluateEdgeOverscroll = !didScaleDuringMultiTouch,
+            )
+            invalidate()
+          }
         }
         lastPanX = cx
         lastPanY = cy
@@ -895,6 +1108,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
             finishPanNavigationOrEdgeDrag(
               totalDx = lastPanX - multiPanStartX,
               totalDy = lastPanY - multiPanStartY,
+              velocityXPxPerSec = multiPanVelocityX,
               allowSwipe = !didScaleDuringMultiTouch,
             )
           }
@@ -971,12 +1185,23 @@ class GreatnotesCanvasView(context: Context) : View(context) {
         activePageIndex = step.activePageIndex
       }
 
+      lastPageNavigationAtMs = System.currentTimeMillis()
       onContinuousPageChanged?.invoke(step.activePageIndex, viewport.state)
-      onPagePanInteraction?.invoke()
+      if (!didScaleDuringMultiTouch) {
+        onPagePanInteraction?.invoke()
+      }
       return
     }
 
     onViewportChanged?.invoke(viewport.state)
+
+    if (!isInfiniteCanvas && step.layoutMode == PageLayoutMode.SINGLE_PAGE) {
+      val metrics = currentSinglePageMetrics()
+      val swipeOffsetPx = viewport.state.offsetX - metrics.activeCenteredX
+      emitSinglePageTransitionProgress(
+        progress = SinglePageSwipeTransitionEngine.normalizeProgress(swipeOffsetPx, metrics),
+      )
+    }
 
     if (evaluateEdgeOverscroll) {
       evaluateEdgeDragOverscroll(totalDx, totalDy)
@@ -984,7 +1209,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   }
 
   private fun evaluateEdgeDragOverscroll(totalDx: Float, totalDy: Float) {
-    if (!canCreatePageByEdgeDrag) {
+    if (!canCreatePageByEdgeDrag || (System.currentTimeMillis() - lastPageNavigationAtMs) < 450L) {
       resetEdgeDragPreview()
       return
     }
@@ -999,6 +1224,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       totalDxPx = totalDx,
       totalDyPx = totalDy,
       density = resources.displayMetrics.density,
+      direction = pageNavigationDirection,
     )
 
     if (evaluation.direction != activeEdgeDragDirection || abs(evaluation.progress - activeEdgeDragProgress) > 0.02f) {
@@ -1016,7 +1242,12 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     }
   }
 
-  private fun finishPanNavigationOrEdgeDrag(totalDx: Float, totalDy: Float, allowSwipe: Boolean) {
+  private fun finishPanNavigationOrEdgeDrag(
+    totalDx: Float,
+    totalDy: Float,
+    velocityXPxPerSec: Float = 0f,
+    allowSwipe: Boolean,
+  ) {
     val commitDir = activeEdgeDragDirection
     val commitProgress = activeEdgeDragProgress
     resetEdgeDragPreview()
@@ -1038,60 +1269,68 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       commitProgress >= 1.0f
     ) {
       hasCommittedEdgeDragInGesture = true
-      settleViewportWithinActivePageBounds()
+      if (currentPageLayoutMode() == PageLayoutMode.SINGLE_PAGE) {
+        animateSinglePageToOffset(
+          targetOffsetPx = 0f,
+          targetDelta = 0,
+          durationMs = SinglePageSwipeTransitionEngine.MIN_CANCEL_DURATION_MS,
+        )
+      } else {
+        settleViewportWithinActivePageBounds(animated = true)
+      }
       onEdgeDragCommit?.invoke(commitDir)
       return
     }
 
-    // 2. Quick directional swipe between existing pages (if continuous scroll midpoint wasn't already crossed)
-    if (allowSwipe && !didNavigatePageDuringGesture) {
-      val swipeDelta = PageNavigationEngine.detectQuickPageSwipe(
-        activePageIndex = activePageIndex,
-        totalPageCount = totalPageCount,
-        direction = pageNavigationDirection,
-        didNavigateDuringGesture = didNavigatePageDuringGesture,
-        didScaleDuringGesture = didScaleDuringMultiTouch,
-        startState = gestureStartBoundaryState,
-        totalDxPx = totalDx,
-        totalDyPx = totalDy,
-        density = resources.displayMetrics.density,
-      )
-      if (swipeDelta != 0) {
-        val targetIndex = activePageIndex + swipeDelta
-        if (targetIndex in 0 until totalPageCount) {
-          val targetSnap = if (swipeDelta > 0) nextPageSnapshot else prevPageSnapshot
-          val aligned = PageNavigationEngine.computeAlignedViewportForPageChange(
-            currentViewport = viewport.state,
-            viewWidthPx = width.toFloat(),
-            viewHeightPx = height.toFloat(),
-            targetPageWidthPt = targetSnap?.widthPt ?: pageWidthPt,
-            targetPageHeightPt = targetSnap?.heightPt ?: pageHeightPt,
-            direction = pageNavigationDirection,
-            goingForward = swipeDelta > 0,
-          )
-          viewport.restore(aligned)
-          val continuousCallback = onContinuousPageChanged
-          if (continuousCallback != null) {
-            continuousCallback(targetIndex, aligned)
-          } else {
-            onViewportChanged?.invoke(aligned)
-            onPageNavigationGesture?.invoke(swipeDelta)
-          }
-          invalidate()
-          return
-        }
+    // 2. Single Page Mode (<= 100% zoom): smooth velocity + distance driven slide to destination or back to center
+    if (currentPageLayoutMode() == PageLayoutMode.SINGLE_PAGE) {
+      val metrics = currentSinglePageMetrics()
+      val currentOffsetPx = viewport.state.offsetX - metrics.activeCenteredX
+      val decision = if (allowSwipe && !didNavigatePageDuringGesture) {
+        SinglePageSwipeTransitionEngine.decideSwipeReleaseOutcome(
+          swipeOffsetPx = currentOffsetPx,
+          velocityXPxPerSec = velocityXPxPerSec,
+          totalDyPx = totalDy,
+          activePageIndex = activePageIndex,
+          totalPageCount = totalPageCount,
+          metrics = metrics,
+          density = resources.displayMetrics.density,
+        )
+      } else {
+        SinglePageSwipeDecision(
+          targetDelta = 0,
+          targetOffsetPx = 0f,
+          durationMs = SinglePageSwipeTransitionEngine.computeCancelDurationMs(
+            currentDisplacementPx = currentOffsetPx,
+            stridePx = max(metrics.forwardStridePx, metrics.backwardStridePx),
+          ),
+        )
       }
+
+      if (decision.isCommitNavigation) {
+        lastPageNavigationAtMs = System.currentTimeMillis()
+      }
+      animateSinglePageToOffset(
+        targetOffsetPx = decision.targetOffsetPx,
+        targetDelta = decision.targetDelta,
+        durationMs = decision.durationMs,
+      )
+      if (!didScaleDuringMultiTouch && (hypot(totalDx, totalDy) > 36f || decision.isCommitNavigation)) {
+        onPagePanInteraction?.invoke()
+      }
+      return
     }
 
-    // 3. Settle any rubber-band boundary overscroll back into clean page alignment
-    settleViewportWithinActivePageBounds()
+    // 3. Continuous Horizontal Pages Mode (>= 101% zoom): smooth settle without abrupt snapping
+    settleViewportWithinActivePageBounds(animated = true)
 
-    if (hypot(totalDx, totalDy) > 36f || didNavigatePageDuringGesture) {
+    // Strictly isolate Zoom mode from Page Navigation mode: zooming must NEVER activate Page Navigation bar!
+    if (!didScaleDuringMultiTouch && (hypot(totalDx, totalDy) > 36f || didNavigatePageDuringGesture)) {
       onPagePanInteraction?.invoke()
     }
   }
 
-  private fun settleViewportWithinActivePageBounds() {
+  private fun settleViewportWithinActivePageBounds(animated: Boolean = false) {
     if (isInfiniteCanvas || width <= 0 || height <= 0) return
     val settled = PageNavigationEngine.settleViewportToPageBounds(
       currentViewport = viewport.state,
@@ -1101,11 +1340,340 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       pageHeightPt = pageHeightPt,
       isInfiniteCanvas = false,
     )
-    if (settled != viewport.state) {
+    if (settled == viewport.state) return
+
+    if (!animated) {
       viewport.restore(settled)
       onViewportChanged?.invoke(viewport.state)
       invalidate()
+      return
     }
+
+    continuousSettleAnimator?.cancel()
+    val startVp = viewport.state
+    val dist = hypot(settled.offsetX - startVp.offsetX, settled.offsetY - startVp.offsetY)
+    val durationMs = SinglePageSwipeTransitionEngine.computeCancelDurationMs(dist, width.toFloat().coerceAtLeast(1f))
+    continuousSettleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+      duration = durationMs
+      interpolator = null
+      addUpdateListener { anim ->
+        val eased = SinglePageSwipeTransitionEngine.evaluateCubicOut(anim.animatedFraction)
+        val vp = ViewportState(
+          scale = startVp.scale,
+          offsetX = startVp.offsetX + (settled.offsetX - startVp.offsetX) * eased,
+          offsetY = startVp.offsetY + (settled.offsetY - startVp.offsetY) * eased,
+        )
+        viewport.restore(vp)
+        onViewportChanged?.invoke(vp)
+        invalidate()
+      }
+      addListener(object : AnimatorListenerAdapter() {
+        override fun onAnimationEnd(animation: Animator) {
+          if (continuousSettleAnimator === animation) {
+            continuousSettleAnimator = null
+          }
+        }
+      })
+      start()
+    }
+  }
+
+  private fun currentSinglePageMetrics(): SinglePageHorizontalMetrics =
+    SinglePageSwipeTransitionEngine.computeMetrics(
+      viewWidthPx = width.toFloat(),
+      viewHeightPx = height.toFloat(),
+      scale = viewport.state.scale,
+      activeWidthPt = pageWidthPt,
+      activeHeightPt = pageHeightPt,
+      prevWidthPt = prevPageSnapshot?.widthPt ?: pageWidthPt,
+      prevHeightPt = prevPageSnapshot?.heightPt ?: pageHeightPt,
+      nextWidthPt = nextPageSnapshot?.widthPt ?: pageWidthPt,
+      nextHeightPt = nextPageSnapshot?.heightPt ?: pageHeightPt,
+    )
+
+  private fun currentSinglePageSwipeOffsetPx(): Float {
+    if (isInfiniteCanvas || width <= 0 || height <= 0) return 0f
+    if (currentPageLayoutMode() != PageLayoutMode.SINGLE_PAGE) return 0f
+    return viewport.state.offsetX - currentSinglePageMetrics().activeCenteredX
+  }
+
+  private fun emitSinglePageTransitionProgress(
+    progress: Float,
+    committedTargetPageIndex: Int? = null,
+    force: Boolean = false,
+  ) {
+    val clamped = progress.coerceIn(-1f, 1f)
+    if (force || committedTargetPageIndex != null ||
+      abs(clamped - lastEmittedTransitionProgress) > 0.0008f ||
+      (clamped == 0f && lastEmittedTransitionProgress != 0f)
+    ) {
+      lastEmittedTransitionProgress = clamped
+      onSinglePageTransitionProgressChanged?.invoke(clamped, committedTargetPageIndex)
+    }
+  }
+
+  private fun cancelAnimatorsOnly() {
+    singlePageTransitionAnimator?.cancel()
+    singlePageTransitionAnimator = null
+    animatingTargetDelta = 0
+    animatingTargetOffsetPx = 0f
+    continuousSettleAnimator?.cancel()
+    continuousSettleAnimator = null
+  }
+
+  /**
+   * Gracefully interrupts an in-flight horizontal page transition when the user starts another
+   * gesture (rapid repeated swipe or pinch zoom) with `0.0px` visual jump.
+   */
+  private fun interruptActivePageTransition(preserveCarryoverForDrag: Boolean) {
+    continuousSettleAnimator?.cancel()
+    continuousSettleAnimator = null
+
+    val activeAnim = singlePageTransitionAnimator ?: return
+    val wasCommittingDelta = animatingTargetDelta
+    val committedTargetOffset = animatingTargetOffsetPx
+    val liveOffset = currentSinglePageSwipeOffsetPx()
+
+    animatingTargetDelta = 0
+    animatingTargetOffsetPx = 0f
+    singlePageTransitionAnimator = null
+    activeAnim.cancel()
+
+    if (wasCommittingDelta != 0) {
+      val carryover = if (preserveCarryoverForDrag) {
+        SinglePageSwipeTransitionEngine.computeInterruptedSwipeCarryoverOffset(
+          currentSwipeOffsetPx = liveOffset,
+          committedTargetOffsetPx = committedTargetOffset,
+        )
+      } else {
+        0f
+      }
+      commitSinglePageTransitionToAdjacentPage(
+        delta = wasCommittingDelta,
+        carryoverOffsetPx = carryover,
+      )
+    } else if (!preserveCarryoverForDrag && !isInfiniteCanvas && width > 0 && height > 0 &&
+      currentPageLayoutMode() == PageLayoutMode.SINGLE_PAGE
+    ) {
+      val centered = PageNavigationEngine.computeCenteredSinglePageViewport(
+        scale = viewport.state.scale,
+        viewWidthPx = width.toFloat(),
+        viewHeightPx = height.toFloat(),
+        pageWidthPt = pageWidthPt,
+        pageHeightPt = pageHeightPt,
+      )
+      viewport.restore(centered)
+      emitSinglePageTransitionProgress(0f, force = true)
+    }
+  }
+
+  private fun animateSinglePageToOffset(
+    targetOffsetPx: Float,
+    targetDelta: Int,
+    durationMs: Long,
+  ) {
+    cancelAnimatorsOnly()
+    if (isInfiniteCanvas || width <= 0 || height <= 0) return
+
+    val metrics = currentSinglePageMetrics()
+    val startOffsetPx = viewport.state.offsetX - metrics.activeCenteredX
+    val startOffsetY = viewport.state.offsetY
+
+    if (abs(targetOffsetPx - startOffsetPx) < 0.75f && abs(metrics.activeCenteredY - startOffsetY) < 0.75f) {
+      if (targetDelta != 0) {
+        commitSinglePageTransitionToAdjacentPage(delta = targetDelta, carryoverOffsetPx = 0f)
+      } else {
+        val centered = SinglePageSwipeTransitionEngine.buildSinglePageViewport(
+          scale = viewport.state.scale,
+          metrics = metrics,
+          swipeOffsetPx = 0f,
+        )
+        viewport.restore(centered)
+        onViewportChanged?.invoke(centered)
+        emitSinglePageTransitionProgress(0f, force = true)
+        invalidate()
+      }
+      return
+    }
+
+    animatingTargetDelta = targetDelta
+    animatingTargetOffsetPx = targetOffsetPx
+    var wasCancelled = false
+
+    val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+      duration = durationMs.coerceIn(110L, 320L)
+      interpolator = null
+      addUpdateListener { anim ->
+        val eased = SinglePageSwipeTransitionEngine.evaluateCubicOut(anim.animatedFraction)
+        val curOffsetX = startOffsetPx + (targetOffsetPx - startOffsetPx) * eased
+        val curOffsetY = startOffsetY + (metrics.activeCenteredY - startOffsetY) * eased
+        val frameVp = SinglePageSwipeTransitionEngine.buildSinglePageViewport(
+          scale = viewport.state.scale,
+          metrics = metrics,
+          swipeOffsetPx = curOffsetX,
+          verticalOffsetPx = curOffsetY,
+        )
+        viewport.restore(frameVp)
+        emitSinglePageTransitionProgress(
+          progress = SinglePageSwipeTransitionEngine.normalizeProgress(curOffsetX, metrics),
+        )
+        invalidate()
+      }
+      addListener(object : AnimatorListenerAdapter() {
+        override fun onAnimationCancel(animation: Animator) {
+          wasCancelled = true
+        }
+
+        override fun onAnimationEnd(animation: Animator) {
+          if (singlePageTransitionAnimator === animation) {
+            singlePageTransitionAnimator = null
+            animatingTargetDelta = 0
+            animatingTargetOffsetPx = 0f
+          }
+          if (wasCancelled) return
+
+          if (targetDelta != 0) {
+            commitSinglePageTransitionToAdjacentPage(delta = targetDelta, carryoverOffsetPx = 0f)
+          } else {
+            val centered = SinglePageSwipeTransitionEngine.buildSinglePageViewport(
+              scale = viewport.state.scale,
+              metrics = metrics,
+              swipeOffsetPx = 0f,
+            )
+            viewport.restore(centered)
+            onViewportChanged?.invoke(centered)
+            emitSinglePageTransitionProgress(0f, force = true)
+            invalidate()
+          }
+        }
+      })
+    }
+    singlePageTransitionAnimator = animator
+    animator.start()
+  }
+
+  /**
+   * Optimistically commits a completed (or rapid-swipe interrupted) Single Page Mode transition
+   * with zero blank frames, zero flash, and exact `0.0px` screen coordinate continuity.
+   */
+  private fun commitSinglePageTransitionToAdjacentPage(
+    delta: Int,
+    carryoverOffsetPx: Float = 0f,
+  ) {
+    val targetIndex = activePageIndex + delta
+    if (targetIndex !in 0 until totalPageCount) {
+      val centered = PageNavigationEngine.computeCenteredSinglePageViewport(
+        scale = viewport.state.scale,
+        viewWidthPx = width.toFloat(),
+        viewHeightPx = height.toFloat(),
+        pageWidthPt = pageWidthPt,
+        pageHeightPt = pageHeightPt,
+      )
+      viewport.restore(centered)
+      emitSinglePageTransitionProgress(0f, force = true)
+      invalidate()
+      return
+    }
+
+    val goingForward = delta > 0
+    val targetSnap = if (goingForward) nextPageSnapshot else prevPageSnapshot
+    val oldActiveSnap = AdjacentPageSnapshot(
+      pageId = currentPageId,
+      pageIndex = activePageIndex,
+      widthPt = pageWidthPt,
+      heightPt = pageHeightPt,
+      templateId = templateId,
+      paperColorArgb = paperColorArgb,
+      payload = pagePayload,
+      backgroundBitmap = backgroundPageBitmap,
+    )
+
+    if (targetSnap != null) {
+      currentPageId = targetSnap.pageId
+      activePageIndex = targetIndex
+      pageWidthPt = targetSnap.widthPt
+      pageHeightPt = targetSnap.heightPt
+      templateId = targetSnap.templateId
+      paperColorArgb = targetSnap.paperColorArgb
+      pagePayload = targetSnap.payload ?: PageContentPayload(
+        pageId = targetSnap.pageId,
+        documentId = pagePayload.documentId,
+      )
+      backgroundPageBitmap = targetSnap.backgroundBitmap
+      selectionState = SelectionState()
+      cacheDirty = true
+
+      // Swap neighbor slots & recycle obsolete far-side cache bitmap cleanly
+      if (goingForward) {
+        prevPageSnapshot = oldActiveSnap
+        nextPageSnapshot = null
+        recyclePrevNeighborCache()
+        // Move old active bitmap? Keep fresh neighbor cache rebuild deterministic & safe
+        recycleNextNeighborCache()
+      } else {
+        nextPageSnapshot = oldActiveSnap
+        prevPageSnapshot = null
+        recycleNextNeighborCache()
+        recyclePrevNeighborCache()
+      }
+    } else {
+      activePageIndex = targetIndex
+      cacheDirty = true
+    }
+
+    val aligned = PageNavigationEngine.computeAlignedViewportForPageChange(
+      currentViewport = viewport.state,
+      viewWidthPx = width.toFloat(),
+      viewHeightPx = height.toFloat(),
+      targetPageWidthPt = pageWidthPt,
+      targetPageHeightPt = pageHeightPt,
+      goingForward = goingForward,
+    )
+    val finalVp = if (abs(carryoverOffsetPx) > 0.5f) {
+      aligned.copy(offsetX = aligned.offsetX + carryoverOffsetPx)
+    } else {
+      aligned
+    }
+    viewport.restore(finalVp)
+
+    // Hold Cast View at the exact completed endpoint (-1f or +1f) until ViewModel delivers
+    // the new activePageIndex snapshot so there is ZERO 1-frame page mismatch on the shared display!
+    val endpointProgress = if (goingForward) -1f else 1f
+    emitSinglePageTransitionProgress(
+      progress = endpointProgress,
+      committedTargetPageIndex = targetIndex,
+      force = true,
+    )
+
+    lastPageNavigationAtMs = System.currentTimeMillis()
+    val continuousCallback = onContinuousPageChanged
+    if (continuousCallback != null) {
+      continuousCallback(targetIndex, aligned)
+    } else {
+      onViewportChanged?.invoke(aligned)
+      onPageNavigationGesture?.invoke(delta)
+    }
+    invalidate()
+  }
+
+  private fun obtainAndResetVelocityTracker(event: MotionEvent) {
+    val tracker = velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
+    tracker.clear()
+    tracker.addMovement(event)
+  }
+
+  private fun computeAndRecycleVelocityTrackerX(event: MotionEvent): Float {
+    val tracker = velocityTracker ?: return 0f
+    tracker.addMovement(event)
+    tracker.computeCurrentVelocity(1000, 12000f)
+    val vx = tracker.xVelocity
+    recycleVelocityTracker()
+    return vx
+  }
+
+  private fun recycleVelocityTracker() {
+    velocityTracker?.recycle()
+    velocityTracker = null
   }
 
   // region Inline Laser Pointer (Ephemeral Page-Space Trail)
@@ -1297,6 +1865,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       }
       if (hitTape != null) {
         onTapeToggled?.invoke(hitTape.id)
+        emitLiveEditingOverlay()
         invalidate()
         return
       }
@@ -1465,6 +2034,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
           activePoints.clear()
           selectionState = gesture.selection
           onSelectionChanged?.invoke(selectionState)
+          emitLiveEditingOverlay()
           invalidate()
           return
         }
@@ -1750,6 +2320,16 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     isMultiTouchPanning = false
     didNavigatePageDuringGesture = false
     gestureStartBoundaryState = null
+    recycleVelocityTracker()
+    if (!isInfiniteCanvas && width > 0 && height > 0 && currentPageLayoutMode() == PageLayoutMode.SINGLE_PAGE &&
+      abs(currentSinglePageSwipeOffsetPx()) > 0.5f
+    ) {
+      animateSinglePageToOffset(
+        targetOffsetPx = 0f,
+        targetDelta = 0,
+        durationMs = SinglePageSwipeTransitionEngine.MIN_CANCEL_DURATION_MS,
+      )
+    }
     resetEdgeDragPreview()
     emitLiveEditingOverlay()
   }
@@ -1891,12 +2471,82 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     }
   }
 
+  private fun neighborSnapshotCacheKey(snapshot: AdjacentPageSnapshot): String {
+    val payloadHash = snapshot.payload?.hashCode() ?: 0
+    return "${snapshot.pageId}:${snapshot.widthPt.toInt()}x${snapshot.heightPt.toInt()}:$payloadHash"
+  }
+
+  private fun ensureNeighborLayerBitmap(
+    snapshot: AdjacentPageSnapshot,
+    isPreviousSlot: Boolean,
+  ): Bitmap? {
+    val payload = snapshot.payload ?: return null
+    if (payload.strokes.isEmpty() && payload.shapes.isEmpty() && payload.textBoxes.isEmpty() &&
+      payload.images.isEmpty() && payload.tapes.isEmpty() && payload.hyperlinks.isEmpty()
+    ) {
+      return null
+    }
+    val key = neighborSnapshotCacheKey(snapshot)
+    val existingKey = if (isPreviousSlot) prevNeighborCacheKey else nextNeighborCacheKey
+    val existingBmp = if (isPreviousSlot) prevNeighborCacheBitmap else nextNeighborCacheBitmap
+    if (existingKey == key && existingBmp != null && !existingBmp.isRecycled) {
+      return existingBmp
+    }
+
+    val maxDim = 1024f
+    val rawScale = min(1.25f, min(maxDim / snapshot.widthPt.coerceAtLeast(1f), maxDim / snapshot.heightPt.coerceAtLeast(1f)))
+    val targetW = (snapshot.widthPt * rawScale).toInt().coerceIn(64, 1024)
+    val targetH = (snapshot.heightPt * rawScale).toInt().coerceIn(64, 1024)
+
+    val bmp = if (existingBmp != null && !existingBmp.isRecycled && existingBmp.width == targetW && existingBmp.height == targetH) {
+      existingBmp.eraseColor(Color.TRANSPARENT)
+      existingBmp
+    } else {
+      existingBmp?.recycle()
+      Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+    }
+
+    val offCanvas = Canvas(bmp)
+    offCanvas.save()
+    offCanvas.scale(targetW / snapshot.widthPt.coerceAtLeast(1f), targetH / snapshot.heightPt.coerceAtLeast(1f))
+    CanvasObjectRenderer.drawPageObjects(
+      canvas = offCanvas,
+      payload = payload,
+      mediaBaseDir = mediaBaseDir,
+      pageWidthPt = snapshot.widthPt,
+      pageHeightPt = snapshot.heightPt,
+    )
+    offCanvas.restore()
+
+    if (isPreviousSlot) {
+      prevNeighborCacheKey = key
+      prevNeighborCacheBitmap = bmp
+    } else {
+      nextNeighborCacheKey = key
+      nextNeighborCacheBitmap = bmp
+    }
+    return bmp
+  }
+
+  private fun recyclePrevNeighborCache() {
+    prevNeighborCacheBitmap?.recycle()
+    prevNeighborCacheBitmap = null
+    prevNeighborCacheKey = null
+  }
+
+  private fun recycleNextNeighborCache() {
+    nextNeighborCacheBitmap?.recycle()
+    nextNeighborCacheBitmap = null
+    nextNeighborCacheKey = null
+  }
+
   private fun drawAdjacentPageInStrip(
     canvas: Canvas,
     snapshot: AdjacentPageSnapshot,
     offsetXPt: Float,
     offsetYPt: Float,
     visibleWorldBounds: CanvasRect,
+    isPreviousSlot: Boolean,
   ) {
     val pad = 12f
     val intersects = (offsetXPt + snapshot.widthPt + pad >= visibleWorldBounds.left) &&
@@ -1933,21 +2583,13 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       )
     }
 
-    snapshot.payload?.let { neighborPayload ->
-      val localVisibleBounds = CanvasRect(
-        left = visibleWorldBounds.left - offsetXPt,
-        top = visibleWorldBounds.top - offsetYPt,
-        right = visibleWorldBounds.right - offsetXPt,
-        bottom = visibleWorldBounds.bottom - offsetYPt,
-      )
-      CanvasObjectRenderer.drawPageObjects(
-        canvas = canvas,
-        payload = neighborPayload,
-        mediaBaseDir = mediaBaseDir,
-        pageWidthPt = snapshot.widthPt,
-        pageHeightPt = snapshot.heightPt,
-        visibleWorldBounds = localVisibleBounds,
-      )
+    // Use bounded 2-slot cached bitmap for fast 60fps swipes & low-end device responsiveness
+    val cachedNeighborBmp = ensureNeighborLayerBitmap(snapshot, isPreviousSlot = isPreviousSlot)
+    if (cachedNeighborBmp != null && !cachedNeighborBmp.isRecycled) {
+      canvas.save()
+      canvas.scale(snapshot.widthPt / cachedNeighborBmp.width, snapshot.heightPt / cachedNeighborBmp.height)
+      canvas.drawBitmap(cachedNeighborBmp, 0f, 0f, bitmapPaint)
+      canvas.restore()
     }
 
     canvas.restore()
@@ -2013,30 +2655,41 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       bottom = viewport.screenToPageY(height.toFloat()),
     )
 
-    // Adjacent Previous Page in Continuous Multi-Page Strip (when scrolling between existing pages)
-    prevPageSnapshot?.takeIf { activePageIndex > 0 }?.let { prev ->
-      val (prevOffsetX, prevOffsetY) = when (pageNavigationDirection) {
-        PageNavigationDirection.HORIZONTAL -> {
-          -(prev.widthPt + PageNavigationEngine.PAGE_GAP_PT) to ((pageHeightPt - prev.heightPt) * 0.5f)
-        }
-        PageNavigationDirection.VERTICAL -> {
-          ((pageWidthPt - prev.widthPt) * 0.5f) to -(prev.heightPt + PageNavigationEngine.PAGE_GAP_PT)
-        }
+    // Zoom-dependent page layout:
+    // - At <= 100% zoom (SINGLE_PAGE): at rest display ONLY the single centered active page;
+    //   during an active horizontal swipe or transition animation, slide the incoming neighbor
+    //   smoothly into view with exact 0.0px landing alignment.
+    // - At >= 101% zoom (CONTINUOUS_HORIZONTAL): display adjacent pages horizontally with consistent PAGE_GAP_PT.
+    val layoutMode = currentPageLayoutMode()
+    if (layoutMode == PageLayoutMode.CONTINUOUS_HORIZONTAL) {
+      prevPageSnapshot?.takeIf { activePageIndex > 0 }?.let { prev ->
+        val prevOffsetX = -(prev.widthPt + PageNavigationEngine.PAGE_GAP_PT)
+        val prevOffsetY = (pageHeightPt - prev.heightPt) * 0.5f
+        drawAdjacentPageInStrip(canvas, prev, prevOffsetX, prevOffsetY, visibleWorldBounds, isPreviousSlot = true)
       }
-      drawAdjacentPageInStrip(canvas, prev, prevOffsetX, prevOffsetY, visibleWorldBounds)
-    }
 
-    // Adjacent Next Page in Continuous Multi-Page Strip (when scrolling between existing pages)
-    nextPageSnapshot?.takeIf { activePageIndex < totalPageCount - 1 }?.let { next ->
-      val (nextOffsetX, nextOffsetY) = when (pageNavigationDirection) {
-        PageNavigationDirection.HORIZONTAL -> {
-          (pageWidthPt + PageNavigationEngine.PAGE_GAP_PT) to ((pageHeightPt - next.heightPt) * 0.5f)
+      nextPageSnapshot?.takeIf { activePageIndex < totalPageCount - 1 }?.let { next ->
+        val nextOffsetX = pageWidthPt + PageNavigationEngine.PAGE_GAP_PT
+        val nextOffsetY = (pageHeightPt - next.heightPt) * 0.5f
+        drawAdjacentPageInStrip(canvas, next, nextOffsetX, nextOffsetY, visibleWorldBounds, isPreviousSlot = false)
+      }
+    } else {
+      val metrics = currentSinglePageMetrics()
+      val swipeOffsetPx = vp.offsetX - metrics.activeCenteredX
+      val invScale = 1f / vp.scale.coerceAtLeast(0.15f)
+      if (swipeOffsetPx > 0.5f) {
+        prevPageSnapshot?.takeIf { activePageIndex > 0 }?.let { prev ->
+          val prevOffsetXPt = (metrics.prevBaseLeftX - metrics.activeCenteredX) * invScale
+          val prevOffsetYPt = (metrics.prevCenteredY - vp.offsetY) * invScale
+          drawAdjacentPageInStrip(canvas, prev, prevOffsetXPt, prevOffsetYPt, visibleWorldBounds, isPreviousSlot = true)
         }
-        PageNavigationDirection.VERTICAL -> {
-          ((pageWidthPt - next.widthPt) * 0.5f) to (pageHeightPt + PageNavigationEngine.PAGE_GAP_PT)
+      } else if (swipeOffsetPx < -0.5f) {
+        nextPageSnapshot?.takeIf { activePageIndex < totalPageCount - 1 }?.let { next ->
+          val nextOffsetXPt = (metrics.nextBaseLeftX - metrics.activeCenteredX) * invScale
+          val nextOffsetYPt = (metrics.nextCenteredY - vp.offsetY) * invScale
+          drawAdjacentPageInStrip(canvas, next, nextOffsetXPt, nextOffsetYPt, visibleWorldBounds, isPreviousSlot = false)
         }
       }
-      drawAdjacentPageInStrip(canvas, next, nextOffsetX, nextOffsetY, visibleWorldBounds)
     }
 
     // Active Page elevation shadow
@@ -2104,8 +2757,12 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   override fun onDetachedFromWindow() {
     super.onDetachedFromWindow()
     removeCallbacks(holdToShapeRunnable)
+    cancelAnimatorsOnly()
+    recycleVelocityTracker()
     cachedLayerBitmap?.recycle()
     cachedLayerBitmap = null
     cacheDirty = true
+    recyclePrevNeighborCache()
+    recycleNextNeighborCache()
   }
 }

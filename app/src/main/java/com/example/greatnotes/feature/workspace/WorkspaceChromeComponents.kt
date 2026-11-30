@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.AutoAwesomeMosaic
 import androidx.compose.material.icons.rounded.Bookmark
@@ -41,8 +42,11 @@ import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Create
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dock
+import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.Image
@@ -50,17 +54,20 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.TextFields
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UnfoldLess
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.ViewSidebar
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -90,13 +97,21 @@ import com.example.greatnotes.core.adaptive.adaptiveFocusableHighlight
 import com.example.greatnotes.core.audio.AudioRecorderState
 import com.example.greatnotes.core.designsystem.GreatnotesIcons
 import com.example.greatnotes.core.handwriting.EditorTool
+import com.example.greatnotes.core.model.DocumentType
+import com.example.greatnotes.core.model.OpenTabSession
 import com.example.greatnotes.core.model.ToolbarDockPosition
 import com.example.greatnotes.core.model.ToolbarSection
 import com.example.ui.theme.ExpressiveMotion
 
 /**
- * Section 3.1 Top Bar — strictly three primary elements:
- * Left: Back to Home | Center: Document Name | Right: Share
+ * First-row Document Top Bar with responsive Phone vs Tablet/Chromebook layout:
+ * - **Phone (`useTabletTopBarAndTabs == false`)**:
+ *   `[Back] [Document Title] [Share] [Hamburger ☰]`
+ *   (Hamburger sits right next to Share and houses Cast View, Bookmark, Lock Editing, Pages & Outline.)
+ * - **Tablet & High-DPI / Chromebook (`useTabletTopBarAndTabs == true`)**:
+ *   `[Back] [Document Title] [Lasso icon] [Tools icon | Utilities icon] [Record icon] [Hamburger ☰] [Share]`
+ *   (Lasso, Tools, Utilities, and Record icon buttons sit on the left side of the Hamburger Bar on the
+ *   first row, while the second row displays open Document Tabs.)
  */
 @Composable
 fun WorkspaceTopBar(
@@ -105,6 +120,33 @@ fun WorkspaceTopBar(
   onBackToHome: () -> Unit,
   onShareClick: () -> Unit,
   modifier: Modifier = Modifier,
+  useTabletTopBarAndTabs: Boolean = false,
+  activeSection: ToolbarSection = ToolbarSection.PEN_AND_TOOLS,
+  isLassoSelected: Boolean = false,
+  isReadOnly: Boolean = false,
+  recorderState: AudioRecorderState = AudioRecorderState(),
+  showSectionSelectors: Boolean = true,
+  onLassoClick: () -> Unit = {},
+  onSelectSection: (ToolbarSection) -> Unit = {},
+  onRecordClick: () -> Unit = {},
+  showPageSidebar: Boolean = false,
+  isWhiteboard: Boolean = false,
+  isTextDoc: Boolean = false,
+  currentPageOneBased: Int = 1,
+  totalPages: Int = 1,
+  isBookmarked: Boolean = false,
+  isExternalDisplayPresenting: Boolean = false,
+  hasExternalDisplayConnected: Boolean = false,
+  onToggleSidebar: () -> Unit = {},
+  onPrevPage: () -> Unit = {},
+  onNextPage: () -> Unit = {},
+  onAddPageAfterCurrent: () -> Unit = {},
+  onOpenExternalDisplay: () -> Unit = {},
+  onToggleReadOnly: () -> Unit = {},
+  onToggleBookmark: () -> Unit = {},
+  onAddWhiteboardSticky: () -> Unit = {},
+  onFitWhiteboardContent: () -> Unit = {},
+  onCenterWhiteboardOrigin: () -> Unit = {},
 ) {
   val windowProfile = LocalAdaptiveWindowProfile.current
   val topBarInsets = WindowInsets.statusBars
@@ -126,8 +168,8 @@ fun WorkspaceTopBar(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .heightIn(min = if (windowProfile.isCompactHeight) 46.dp else 52.dp)
-          .padding(horizontal = 6.dp, vertical = 2.dp),
+          .heightIn(min = if (windowProfile.isCompactHeight) 48.dp else 52.dp)
+          .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         IconButton(
@@ -145,30 +187,122 @@ fun WorkspaceTopBar(
         }
 
         Text(
-          text = documentTitle.ifBlank { "Untitled Document" },
-          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+          text = documentTitle.ifBlank { "Untitled Note" },
+          style = if (useTabletTopBarAndTabs) {
+            MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+          } else {
+            MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+          },
           color = MaterialTheme.colorScheme.onSurface,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
-          textAlign = TextAlign.Center,
+          textAlign = TextAlign.Start,
           modifier = Modifier
             .weight(1f)
-            .padding(horizontal = 8.dp)
+            .widthIn(min = 64.dp)
+            .padding(horizontal = 6.dp)
             .testTag("workspace_document_title"),
         )
 
-        IconButton(
-          onClick = onShareClick,
-          enabled = isShareEnabled,
-          modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .adaptiveFocusableHighlight(CircleShape)
-            .testTag("workspace_export_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Share,
-            contentDescription = "Share and export document",
-            tint = if (isShareEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        if (useTabletTopBarAndTabs) {
+          // Tablet & High-DPI / Chromebook: Lasso, Tools, Utilities, and Record icon buttons on the LEFT of Hamburger Bar
+          Row(
+            modifier = Modifier
+              .padding(end = 4.dp)
+              .testTag("tablet_top_bar_icon_controls"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            IconOnlyLassoButton(
+              selected = isLassoSelected && !isReadOnly,
+              enabled = !isReadOnly && !isTextDoc,
+              onClick = onLassoClick,
+            )
+            if (showSectionSelectors) {
+              IconOnlySectionTogglePill(
+                activeSection = activeSection,
+                onSelectSection = onSelectSection,
+              )
+            }
+            IconOnlyRecordButton(
+              isRecording = recorderState.isRecording,
+              onClick = onRecordClick,
+            )
+          }
+
+          WorkspaceHamburgerMenuButton(
+            showPageSidebar = showPageSidebar,
+            isWhiteboard = isWhiteboard,
+            isTextDoc = isTextDoc,
+            isReadOnly = isReadOnly,
+            currentPageOneBased = currentPageOneBased,
+            totalPages = totalPages,
+            isBookmarked = isBookmarked,
+            isExternalDisplayPresenting = isExternalDisplayPresenting,
+            hasExternalDisplayConnected = hasExternalDisplayConnected,
+            onToggleSidebar = onToggleSidebar,
+            onPrevPage = onPrevPage,
+            onNextPage = onNextPage,
+            onAddPageAfterCurrent = onAddPageAfterCurrent,
+            onOpenExternalDisplay = onOpenExternalDisplay,
+            onToggleReadOnly = onToggleReadOnly,
+            onToggleBookmark = onToggleBookmark,
+            onAddWhiteboardSticky = onAddWhiteboardSticky,
+            onFitWhiteboardContent = onFitWhiteboardContent,
+            onCenterWhiteboardOrigin = onCenterWhiteboardOrigin,
+          )
+
+          IconButton(
+            onClick = onShareClick,
+            enabled = isShareEnabled,
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .adaptiveFocusableHighlight(CircleShape)
+              .testTag("workspace_export_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Share,
+              contentDescription = "Share and export note",
+              tint = if (isShareEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        } else {
+          // Phone UI: Share and Hamburger Bar side-by-side at the right of Row 1
+          IconButton(
+            onClick = onShareClick,
+            enabled = isShareEnabled,
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .adaptiveFocusableHighlight(CircleShape)
+              .testTag("workspace_export_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Share,
+              contentDescription = "Share and export note",
+              tint = if (isShareEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+
+          WorkspaceHamburgerMenuButton(
+            showPageSidebar = showPageSidebar,
+            isWhiteboard = isWhiteboard,
+            isTextDoc = isTextDoc,
+            isReadOnly = isReadOnly,
+            currentPageOneBased = currentPageOneBased,
+            totalPages = totalPages,
+            isBookmarked = isBookmarked,
+            isExternalDisplayPresenting = isExternalDisplayPresenting,
+            hasExternalDisplayConnected = hasExternalDisplayConnected,
+            onToggleSidebar = onToggleSidebar,
+            onPrevPage = onPrevPage,
+            onNextPage = onNextPage,
+            onAddPageAfterCurrent = onAddPageAfterCurrent,
+            onOpenExternalDisplay = onOpenExternalDisplay,
+            onToggleReadOnly = onToggleReadOnly,
+            onToggleBookmark = onToggleBookmark,
+            onAddWhiteboardSticky = onAddWhiteboardSticky,
+            onFitWhiteboardContent = onFitWhiteboardContent,
+            onCenterWhiteboardOrigin = onCenterWhiteboardOrigin,
           )
         }
       }
@@ -178,10 +312,428 @@ fun WorkspaceTopBar(
 }
 
 /**
- * Section 3.2 Section Bar — exact arrangement:
- * [Lasso]        [Pen & Tools] [Utilities]        [Record]
- * Lasso stays pinned LEFT (independent of toolbar collapse).
- * Record stays pinned RIGHT (never inside Utilities or Tools Toolbar).
+ * Hamburger Menu button housing Casting, Bookmark, Lock Editing, Page Switching,
+ * Pages & Outline sidebar toggle, Add Page, and Whiteboard actions.
+ */
+@Composable
+private fun WorkspaceHamburgerMenuButton(
+  showPageSidebar: Boolean,
+  isWhiteboard: Boolean,
+  isTextDoc: Boolean,
+  isReadOnly: Boolean,
+  currentPageOneBased: Int,
+  totalPages: Int,
+  isBookmarked: Boolean,
+  isExternalDisplayPresenting: Boolean,
+  hasExternalDisplayConnected: Boolean,
+  onToggleSidebar: () -> Unit,
+  onPrevPage: () -> Unit,
+  onNextPage: () -> Unit,
+  onAddPageAfterCurrent: () -> Unit,
+  onOpenExternalDisplay: () -> Unit,
+  onToggleReadOnly: () -> Unit,
+  onToggleBookmark: () -> Unit,
+  onAddWhiteboardSticky: () -> Unit,
+  onFitWhiteboardContent: () -> Unit,
+  onCenterWhiteboardOrigin: () -> Unit,
+) {
+  var expanded by remember { mutableStateOf(false) }
+
+  Box {
+    IconButton(
+      onClick = { expanded = true },
+      modifier = Modifier
+        .minimumInteractiveComponentSize()
+        .adaptiveFocusableHighlight(CircleShape)
+        .testTag("top_toolbar_hamburger_menu_button"),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Menu,
+        contentDescription = "Document options menu",
+        tint = if (showPageSidebar || expanded || isExternalDisplayPresenting || isReadOnly) {
+          MaterialTheme.colorScheme.primary
+        } else {
+          MaterialTheme.colorScheme.onSurface
+        },
+      )
+    }
+
+    DropdownMenu(
+      expanded = expanded,
+      onDismissRequest = { expanded = false },
+      modifier = Modifier.testTag("pages_hamburger_dropdown_menu"),
+    ) {
+      // Casting (External Display / Cast View)
+      if (!isTextDoc) {
+        DropdownMenuItem(
+          text = {
+            Text(
+              text = when {
+                isExternalDisplayPresenting -> "Cast View (Active)"
+                hasExternalDisplayConnected -> "Cast View (Display Connected)"
+                else -> "Cast View"
+              },
+              fontWeight = if (isExternalDisplayPresenting) FontWeight.SemiBold else FontWeight.Normal,
+            )
+          },
+          leadingIcon = {
+            Icon(
+              imageVector = if (isExternalDisplayPresenting) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+              contentDescription = null,
+              tint = when {
+                isExternalDisplayPresenting -> MaterialTheme.colorScheme.primary
+                hasExternalDisplayConnected -> MaterialTheme.colorScheme.tertiary
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+              },
+            )
+          },
+          onClick = {
+            expanded = false
+            onOpenExternalDisplay()
+          },
+          modifier = Modifier.testTag("external_display_button"),
+        )
+      }
+
+      // Bookmark current page
+      if (!isTextDoc && !isWhiteboard) {
+        DropdownMenuItem(
+          text = {
+            Text(if (isBookmarked) "Remove Bookmark" else "Bookmark Page")
+          },
+          leadingIcon = {
+            Icon(
+              imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+              contentDescription = null,
+              tint = if (isBookmarked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          },
+          onClick = {
+            expanded = false
+            onToggleBookmark()
+          },
+          modifier = Modifier.testTag("bookmark_page_button"),
+        )
+      }
+
+      // Lock Editing (Read-Only Mode)
+      DropdownMenuItem(
+        text = {
+          Text(if (isReadOnly) "Unlock Editing" else "Lock Editing")
+        },
+        leadingIcon = {
+          Icon(
+            imageVector = if (isReadOnly) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+            contentDescription = null,
+            tint = if (isReadOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        },
+        onClick = {
+          expanded = false
+          onToggleReadOnly()
+        },
+        modifier = Modifier.testTag("tool_readonly_button"),
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+      // Page Navigation & Outline
+      if (!isWhiteboard && !isTextDoc) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          IconButton(
+            onClick = onPrevPage,
+            enabled = currentPageOneBased > 1,
+            modifier = Modifier.testTag("header_prev_page_button"),
+          ) {
+            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous page")
+          }
+
+          Text(
+            text = if (totalPages <= 0) "Page 0 of 0" else "Page $currentPageOneBased of $totalPages",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+              .clip(RoundedCornerShape(8.dp))
+              .clickable {
+                expanded = false
+                onToggleSidebar()
+              }
+              .padding(horizontal = 8.dp, vertical = 6.dp)
+              .testTag("page_counter_button"),
+          )
+
+          IconButton(
+            onClick = onNextPage,
+            enabled = currentPageOneBased < totalPages,
+            modifier = Modifier.testTag("header_next_page_button"),
+          ) {
+            Icon(Icons.Rounded.ChevronRight, contentDescription = "Next page")
+          }
+        }
+      }
+
+      DropdownMenuItem(
+        text = {
+          Text(if (showPageSidebar) "Hide Pages & Outline" else "Pages & Outline")
+        },
+        leadingIcon = {
+          Icon(Icons.Rounded.ViewSidebar, contentDescription = null)
+        },
+        onClick = {
+          expanded = false
+          onToggleSidebar()
+        },
+        modifier = Modifier.testTag("toggle_page_sidebar_button"),
+      )
+
+      if (!isWhiteboard && !isTextDoc && !isReadOnly) {
+        DropdownMenuItem(
+          text = { Text("Add Page After Current") },
+          leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+          onClick = {
+            expanded = false
+            onAddPageAfterCurrent()
+          },
+          modifier = Modifier.testTag("hamburger_add_page_button"),
+        )
+      }
+
+      if (isWhiteboard) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        DropdownMenuItem(
+          text = { Text("Add Sticky Note") },
+          leadingIcon = { Icon(Icons.Rounded.StickyNote2, contentDescription = null) },
+          enabled = !isReadOnly,
+          onClick = {
+            expanded = false
+            onAddWhiteboardSticky()
+          },
+          modifier = Modifier.testTag("whiteboard_sticky_note_button"),
+        )
+        DropdownMenuItem(
+          text = { Text("Fit Whiteboard Content") },
+          leadingIcon = { Icon(Icons.Rounded.CenterFocusStrong, contentDescription = null) },
+          onClick = {
+            expanded = false
+            onFitWhiteboardContent()
+          },
+        )
+        DropdownMenuItem(
+          text = { Text("Center on Origin") },
+          leadingIcon = { Icon(Icons.Rounded.MyLocation, contentDescription = null) },
+          onClick = {
+            expanded = false
+            onCenterWhiteboardOrigin()
+          },
+        )
+      }
+    }
+  }
+}
+
+/**
+ * Icon-only Lasso selector button (no text label).
+ */
+@Composable
+private fun IconOnlyLassoButton(
+  selected: Boolean,
+  enabled: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val bg by animateColorAsState(
+    targetValue = if (selected) {
+      MaterialTheme.colorScheme.primaryContainer
+    } else {
+      MaterialTheme.colorScheme.surfaceContainerHigh
+    },
+    animationSpec = ExpressiveMotion.effectsSpring(),
+    label = "lassoIconBg",
+  )
+  val fg by animateColorAsState(
+    targetValue = if (selected) {
+      MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+      MaterialTheme.colorScheme.onSurface
+    },
+    animationSpec = ExpressiveMotion.effectsSpring(),
+    label = "lassoIconFg",
+  )
+
+  Surface(
+    shape = CircleShape,
+    color = bg,
+    contentColor = fg,
+    border = BorderStroke(
+      width = if (selected) 1.5.dp else 1.dp,
+      color = if (selected) {
+        MaterialTheme.colorScheme.primary
+      } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+      },
+    ),
+    modifier = modifier
+      .minimumInteractiveComponentSize()
+      .adaptiveFocusableHighlight(CircleShape)
+      .clip(CircleShape)
+      .clickable(enabled = enabled, onClick = onClick)
+      .testTag("section_bar_lasso_button"),
+  ) {
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = Modifier.size(40.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Gesture,
+        contentDescription = "Lasso selection tool",
+        modifier = Modifier.size(20.dp),
+      )
+    }
+  }
+}
+
+/**
+ * Icon-only segmented `[Tools | Utilities]` category selector pill (no text labels).
+ */
+@Composable
+private fun IconOnlySectionTogglePill(
+  activeSection: ToolbarSection,
+  onSelectSection: (ToolbarSection) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    shape = CircleShape,
+    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+    modifier = modifier.testTag("section_selector_group"),
+  ) {
+    Row(
+      modifier = Modifier.padding(2.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+      ToolbarSection.entries.forEach { section ->
+        val selected = activeSection == section
+        val segBg by animateColorAsState(
+          targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+          animationSpec = ExpressiveMotion.effectsSpring(),
+          label = "secIconBg_${section.name}",
+        )
+        val segFg by animateColorAsState(
+          targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+          animationSpec = ExpressiveMotion.effectsSpring(),
+          label = "secIconFg_${section.name}",
+        )
+        val icon = when (section) {
+          ToolbarSection.PEN_AND_TOOLS -> Icons.Rounded.Create
+          ToolbarSection.UTILITIES -> Icons.Rounded.Widgets
+        }
+        val desc = when (section) {
+          ToolbarSection.PEN_AND_TOOLS -> "Tools"
+          ToolbarSection.UTILITIES -> "Utilities"
+        }
+
+        Surface(
+          shape = CircleShape,
+          color = segBg,
+          contentColor = segFg,
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .adaptiveFocusableHighlight(CircleShape)
+            .clip(CircleShape)
+            .clickable { onSelectSection(section) }
+            .testTag("section_tab_${section.name.lowercase()}"),
+        ) {
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+              .width(44.dp)
+              .height(36.dp),
+          ) {
+            Icon(
+              imageVector = icon,
+              contentDescription = desc,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Icon-only Record button (no text label).
+ */
+@Composable
+private fun IconOnlyRecordButton(
+  isRecording: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val recBg by animateColorAsState(
+    targetValue = if (isRecording) {
+      MaterialTheme.colorScheme.errorContainer
+    } else {
+      MaterialTheme.colorScheme.surfaceContainerHigh
+    },
+    animationSpec = ExpressiveMotion.effectsSpring(),
+    label = "recordIconBg",
+  )
+  val recFg by animateColorAsState(
+    targetValue = if (isRecording) {
+      MaterialTheme.colorScheme.error
+    } else {
+      MaterialTheme.colorScheme.onSurface
+    },
+    animationSpec = ExpressiveMotion.effectsSpring(),
+    label = "recordIconFg",
+  )
+
+  Surface(
+    shape = CircleShape,
+    color = recBg,
+    contentColor = recFg,
+    border = BorderStroke(
+      width = if (isRecording) 1.5.dp else 1.dp,
+      color = if (isRecording) {
+        MaterialTheme.colorScheme.error
+      } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+      },
+    ),
+    modifier = modifier
+      .minimumInteractiveComponentSize()
+      .adaptiveFocusableHighlight(CircleShape)
+      .clip(CircleShape)
+      .clickable(onClick = onClick)
+      .testTag("section_bar_record_button"),
+  ) {
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = Modifier.size(40.dp),
+    ) {
+      Icon(
+        imageVector = if (isRecording) Icons.Rounded.FiberManualRecord else Icons.Rounded.Mic,
+        contentDescription = if (isRecording) "Recording audio" else "Record audio note",
+        modifier = Modifier.size(20.dp),
+      )
+    }
+  }
+}
+
+/**
+ * Phone 2nd-row Secondary Top Bar:
+ * - **Left**: `[Lasso]` icon button
+ * - **Middle**: `[Tools | Utilities]` icon-only segmented pill
+ * - **Right**: `[Record]` icon button
+ * - Pages switching and sidebar button are removed from this row (moved into Hamburger Menu).
  */
 @Composable
 fun WorkspaceSectionBar(
@@ -194,11 +746,9 @@ fun WorkspaceSectionBar(
   onSelectSection: (ToolbarSection) -> Unit,
   onRecordClick: () -> Unit,
   modifier: Modifier = Modifier,
+  isTextDoc: Boolean = false,
 ) {
   val windowProfile = LocalAdaptiveWindowProfile.current
-  val isTightHorizontalSpace = windowProfile.widthDp < 376f || (windowProfile.widthDp / windowProfile.fontScale) < 340f
-  val pillHorizontalPad = if (isTightHorizontalSpace) 9.dp else 12.dp
-  val pillVerticalPad = if (windowProfile.isCompactHeight) 6.dp else 8.dp
 
   Surface(
     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -208,190 +758,35 @@ fun WorkspaceSectionBar(
       .testTag("workspace_section_bar"),
   ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-      Row(
+      Box(
         modifier = Modifier
           .fillMaxWidth()
-          .then(if (isTightHorizontalSpace) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
-          .padding(horizontal = 8.dp, vertical = if (windowProfile.isCompactHeight) 2.dp else 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+          .heightIn(min = if (windowProfile.isCompactHeight) 44.dp else 48.dp)
+          .padding(horizontal = 10.dp, vertical = 2.dp),
       ) {
-        // LEFT: Independent Lasso Button
-        val lassoBg by animateColorAsState(
-          targetValue = if (isLassoSelected && !isReadOnly) {
-            MaterialTheme.colorScheme.primaryContainer
-          } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-          },
-          animationSpec = ExpressiveMotion.effectsSpring(),
-          label = "lassoPillBg",
-        )
-        val lassoFg by animateColorAsState(
-          targetValue = if (isLassoSelected && !isReadOnly) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-          } else {
-            MaterialTheme.colorScheme.onSurface
-          },
-          animationSpec = ExpressiveMotion.effectsSpring(),
-          label = "lassoPillFg",
+        // Left: Lasso icon
+        IconOnlyLassoButton(
+          selected = isLassoSelected && !isReadOnly,
+          enabled = !isReadOnly && !isTextDoc,
+          onClick = onLassoClick,
+          modifier = Modifier.align(Alignment.CenterStart),
         )
 
-        Surface(
-          shape = CircleShape,
-          color = lassoBg,
-          contentColor = lassoFg,
-          border = BorderStroke(
-            width = if (isLassoSelected && !isReadOnly) 1.5.dp else 1.dp,
-            color = if (isLassoSelected && !isReadOnly) {
-              MaterialTheme.colorScheme.primary
-            } else {
-              MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-            },
-          ),
-          modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .adaptiveFocusableHighlight(CircleShape)
-            .clip(CircleShape)
-            .clickable(enabled = !isReadOnly, onClick = onLassoClick)
-            .testTag("section_bar_lasso_button"),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = pillHorizontalPad, vertical = pillVerticalPad),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Gesture,
-              contentDescription = "Lasso selection tool",
-              modifier = Modifier.size(18.dp),
-            )
-            Text(
-              text = "Lasso",
-              style = MaterialTheme.typography.labelLarge,
-              maxLines = 1,
-            )
-          }
-        }
-
-        // CENTER: [Pen & Tools] [Utilities]
+        // Middle: Tools & Utilities icons
         if (showSectionSelectors) {
-          Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-            modifier = Modifier
-              .padding(horizontal = if (isTightHorizontalSpace) 4.dp else 6.dp)
-              .testTag("section_selector_group"),
-          ) {
-            Row(
-              modifier = Modifier.padding(3.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-              ToolbarSection.entries.forEach { section ->
-                val selected = activeSection == section
-                val segBg by animateColorAsState(
-                  targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                  animationSpec = ExpressiveMotion.effectsSpring(),
-                  label = "secBg_${section.name}",
-                )
-                val segFg by animateColorAsState(
-                  targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                  animationSpec = ExpressiveMotion.effectsSpring(),
-                  label = "secFg_${section.name}",
-                )
-                Surface(
-                  shape = CircleShape,
-                  color = segBg,
-                  contentColor = segFg,
-                  modifier = Modifier
-                    .heightIn(min = if (windowProfile.isTv) 44.dp else 38.dp)
-                    .adaptiveFocusableHighlight(CircleShape)
-                    .clip(CircleShape)
-                    .clickable { onSelectSection(section) }
-                    .testTag("section_tab_${section.name.lowercase()}"),
-                ) {
-                  Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(
-                      horizontal = if (isTightHorizontalSpace) 9.dp else 12.dp,
-                      vertical = if (windowProfile.isCompactHeight) 5.dp else 7.dp,
-                    ),
-                  ) {
-                    Text(
-                      text = section.displayName,
-                      style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                      ),
-                      maxLines = 1,
-                    )
-                  }
-                }
-              }
-            }
-          }
-        } else {
-          Spacer(modifier = Modifier.weight(1f))
+          IconOnlySectionTogglePill(
+            activeSection = activeSection,
+            onSelectSection = onSelectSection,
+            modifier = Modifier.align(Alignment.Center),
+          )
         }
 
-        // RIGHT: Independent Record Button
-        val isRecording = recorderState.isRecording
-        val recBg by animateColorAsState(
-          targetValue = if (isRecording) {
-            MaterialTheme.colorScheme.errorContainer
-          } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-          },
-          animationSpec = ExpressiveMotion.effectsSpring(),
-          label = "recordPillBg",
+        // Right: Record icon
+        IconOnlyRecordButton(
+          isRecording = recorderState.isRecording,
+          onClick = onRecordClick,
+          modifier = Modifier.align(Alignment.CenterEnd),
         )
-        val recFg by animateColorAsState(
-          targetValue = if (isRecording) {
-            MaterialTheme.colorScheme.onErrorContainer
-          } else {
-            MaterialTheme.colorScheme.onSurface
-          },
-          animationSpec = ExpressiveMotion.effectsSpring(),
-          label = "recordPillFg",
-        )
-
-        Surface(
-          shape = CircleShape,
-          color = recBg,
-          contentColor = recFg,
-          border = BorderStroke(
-            width = if (isRecording) 1.5.dp else 1.dp,
-            color = if (isRecording) {
-              MaterialTheme.colorScheme.error
-            } else {
-              MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-            },
-          ),
-          modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .adaptiveFocusableHighlight(CircleShape)
-            .clip(CircleShape)
-            .clickable(onClick = onRecordClick)
-            .testTag("section_bar_record_button"),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = pillHorizontalPad, vertical = pillVerticalPad),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-          ) {
-            Icon(
-              imageVector = if (isRecording) Icons.Rounded.FiberManualRecord else Icons.Rounded.Mic,
-              contentDescription = if (isRecording) "Recording audio" else "Record audio note",
-              tint = if (isRecording) MaterialTheme.colorScheme.error else recFg,
-              modifier = Modifier.size(18.dp),
-            )
-            Text(
-              text = if (isRecording) formatShortDuration(recorderState.elapsedMs) else "Record",
-              style = MaterialTheme.typography.labelLarge,
-              maxLines = 1,
-            )
-          }
-        }
       }
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
     }
@@ -399,177 +794,144 @@ fun WorkspaceSectionBar(
 }
 
 /**
- * Section 4.3 Sidebar and Page Navigation Bar — exact conceptual arrangement:
- * [SidebarButton] [←] [PG] of [TPG] [→]
+ * Tablet & High-DPI / Chromebook ("Googlebooks") 2nd-row Document Tabs Bar:
+ * Replaces the phone category-selection row with open document tabs so users can switch
+ * effortlessly between multiple open notebooks, PDFs, whiteboards, and documents.
  */
 @Composable
-fun SidebarAndPageNavStrip(
-  showPageSidebar: Boolean,
-  isWhiteboard: Boolean,
-  isTextDoc: Boolean,
-  currentPageOneBased: Int,
-  totalPages: Int,
-  isReadOnly: Boolean,
-  isBookmarked: Boolean,
-  isExternalDisplayPresenting: Boolean = false,
-  hasExternalDisplayConnected: Boolean = false,
-  onToggleSidebar: () -> Unit,
-  onPrevPage: () -> Unit,
-  onNextPage: () -> Unit,
-  onOpenExternalDisplay: () -> Unit = {},
-  onToggleReadOnly: () -> Unit,
-  onToggleBookmark: () -> Unit,
-  onAddWhiteboardSticky: () -> Unit,
-  onFitWhiteboardContent: () -> Unit,
-  onCenterWhiteboardOrigin: () -> Unit,
+fun WorkspaceTabletTabsBar(
+  openTabs: List<OpenTabSession>,
+  activeDocumentId: String?,
+  onSelectTab: (String) -> Unit,
+  onCloseTab: (String) -> Unit,
+  onOpenNewTabFromLibrary: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   Surface(
-    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    color = MaterialTheme.colorScheme.surfaceContainer,
+    tonalElevation = 1.dp,
     modifier = modifier
       .fillMaxWidth()
-      .testTag("sidebar_page_nav_strip"),
+      .testTag("workspace_tablet_tabs_bar"),
   ) {
     Column(modifier = Modifier.fillMaxWidth()) {
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 6.dp, vertical = 2.dp),
+          .horizontalScroll(rememberScrollState())
+          .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        // Exact conceptual sequence: [SidebarButton] [←] [PG] of [TPG] [→]
-        IconButton(
-          onClick = onToggleSidebar,
-          modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .adaptiveFocusableHighlight(CircleShape)
-            .testTag("toggle_page_sidebar_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.ViewSidebar,
-            contentDescription = "Open page sidebar",
-            tint = if (showPageSidebar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        openTabs.forEach { tab ->
+          val isActive = tab.documentId == activeDocumentId
+          val tabBg by animateColorAsState(
+            targetValue = if (isActive) {
+              MaterialTheme.colorScheme.primaryContainer
+            } else {
+              MaterialTheme.colorScheme.surfaceContainerHigh
+            },
+            animationSpec = ExpressiveMotion.effectsSpring(),
+            label = "tabletTabBg_${tab.documentId}",
           )
-        }
-
-        if (!isWhiteboard) {
-          IconButton(
-            onClick = onPrevPage,
-            enabled = currentPageOneBased > 1,
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .adaptiveFocusableHighlight(CircleShape)
-              .testTag("header_prev_page_button"),
-          ) {
-            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous page")
-          }
-
-          Text(
-            text = if (totalPages <= 0) "0 of 0" else "$currentPageOneBased of $totalPages",
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-              .adaptiveFocusableHighlight(RoundedCornerShape(10.dp))
-              .clip(RoundedCornerShape(10.dp))
-              .clickable(onClick = onToggleSidebar)
-              .padding(horizontal = 8.dp, vertical = 8.dp)
-              .testTag("page_counter_button"),
+          val tabFg by animateColorAsState(
+            targetValue = if (isActive) {
+              MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            animationSpec = ExpressiveMotion.effectsSpring(),
+            label = "tabletTabFg_${tab.documentId}",
           )
+          val tabIcon = when (tab.documentType) {
+            DocumentType.NOTEBOOK -> Icons.Rounded.MenuBook
+            DocumentType.PDF -> Icons.Rounded.PictureAsPdf
+            DocumentType.WHITEBOARD -> Icons.Rounded.Draw
+            DocumentType.TEXT_DOC -> Icons.Rounded.Description
+          }
 
-          IconButton(
-            onClick = onNextPage,
-            enabled = currentPageOneBased < totalPages,
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .adaptiveFocusableHighlight(CircleShape)
-              .testTag("header_next_page_button"),
-          ) {
-            Icon(Icons.Rounded.ChevronRight, contentDescription = "Next page")
-          }
-        } else {
-          // Infinite Whiteboard spatial quick controls
-          IconButton(
-            onClick = onAddWhiteboardSticky,
-            enabled = !isReadOnly,
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .adaptiveFocusableHighlight(CircleShape)
-              .testTag("whiteboard_sticky_note_button"),
-          ) {
-            Icon(Icons.Rounded.StickyNote2, contentDescription = "Add sticky note")
-          }
-          IconButton(
-            onClick = onFitWhiteboardContent,
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .adaptiveFocusableHighlight(CircleShape),
-          ) {
-            Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Fit whiteboard content")
-          }
-          IconButton(
-            onClick = onCenterWhiteboardOrigin,
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .adaptiveFocusableHighlight(CircleShape),
-          ) {
-            Icon(Icons.Rounded.MyLocation, contentDescription = "Center on origin")
-          }
-        }
-
-        Spacer(modifier = Modifier.weight(1f))
-
-        // Compact page utility toggles (External Display, Bookmark & Read-Only lock)
-        if (!isTextDoc) {
-          IconButton(
-            onClick = onOpenExternalDisplay,
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .adaptiveFocusableHighlight(CircleShape)
-              .testTag("external_display_button"),
-          ) {
-            Icon(
-              imageVector = if (isExternalDisplayPresenting) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
-              contentDescription = if (isExternalDisplayPresenting) "External display presenting" else "Wireless display and presentation",
-              tint = when {
-                isExternalDisplayPresenting -> MaterialTheme.colorScheme.primary
-                hasExternalDisplayConnected -> MaterialTheme.colorScheme.tertiary
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = tabBg,
+            contentColor = tabFg,
+            border = BorderStroke(
+              width = if (isActive) 1.5.dp else 1.dp,
+              color = if (isActive) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
               },
-              modifier = Modifier.size(20.dp),
-            )
-          }
-        }
-
-        if (!isTextDoc && !isWhiteboard) {
-          IconButton(
-            onClick = onToggleBookmark,
+            ),
             modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .adaptiveFocusableHighlight(CircleShape)
-              .testTag("bookmark_page_button"),
+              .heightIn(min = 38.dp)
+              .widthIn(min = 112.dp, max = 230.dp)
+              .adaptiveFocusableHighlight(RoundedCornerShape(14.dp))
+              .clip(RoundedCornerShape(14.dp))
+              .clickable { onSelectTab(tab.documentId) }
+              .testTag("tablet_tab_${tab.documentId}"),
           ) {
-            Icon(
-              imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-              contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark page",
-              tint = if (isBookmarked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(20.dp),
-            )
+            Row(
+              modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Icon(
+                imageVector = tabIcon,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+              Text(
+                text = tab.title.ifBlank { "Untitled" },
+                style = MaterialTheme.typography.labelLarge.copy(
+                  fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+              )
+              if (openTabs.size > 1) {
+                IconButton(
+                  onClick = { onCloseTab(tab.documentId) },
+                  modifier = Modifier
+                    .size(30.dp)
+                    .testTag("tablet_tab_close_${tab.documentId}"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close ${tab.title}",
+                    modifier = Modifier.size(15.dp),
+                  )
+                }
+              } else {
+                Spacer(modifier = Modifier.width(6.dp))
+              }
+            }
           }
         }
 
-        IconButton(
-          onClick = onToggleReadOnly,
+        // Open another document in a new tab
+        Surface(
+          shape = CircleShape,
+          color = MaterialTheme.colorScheme.surfaceContainerHigh,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
           modifier = Modifier
             .minimumInteractiveComponentSize()
             .adaptiveFocusableHighlight(CircleShape)
-            .testTag("tool_readonly_button"),
+            .clip(CircleShape)
+            .clickable(onClick = onOpenNewTabFromLibrary)
+            .testTag("tablet_tabs_add_button"),
         ) {
-          Icon(
-            imageVector = if (isReadOnly) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-            contentDescription = if (isReadOnly) "Disable read-only mode" else "Enable read-only mode",
-            tint = if (isReadOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
-          )
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(36.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Add,
+              contentDescription = "Open another note in a tab",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(18.dp),
+            )
+          }
         }
       }
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
@@ -578,16 +940,12 @@ fun SidebarAndPageNavStrip(
 }
 
 /**
- * Section 3.3 Repositionable & Collapsible Tools Toolbar.
+ * Section 3.3 Repositionable & Collapsible Floating Tools Toolbar.
  * Supports Top, Bottom, Left Corner, and Right Corner dock positions; collapses cleanly while
  * preserving the selected tool and section.
  *
- * Pen & Tools (exact order):
- * 1. Pen, 2. Pencil (redesigned), 3. Highlighter, 4. Eraser (redesigned),
- * 5. Shape Builder, 6. Tape, 7. Laser Pointer.
- *
- * Utilities (exact order):
- * 1. Photo Import, 2. Text, 3. Hyperlink, 4. Stickers, 5. Flashcards.
+ * Note: The Pen Settings button has been removed from this floating dock — tapping an already
+ * selected tool opens its inline properties panel cleanly.
  */
 @Composable
 fun RepositionableToolsToolbar(
@@ -602,11 +960,9 @@ fun RepositionableToolsToolbar(
   shapeColorArgb: Long,
   tapeColorArgb: Long,
   laserColorArgb: Long,
-  showToolProperties: Boolean,
   showElementsSheet: Boolean,
   showStudySheet: Boolean,
   onSelectTool: (EditorTool) -> Unit,
-  onToggleToolProperties: () -> Unit,
   onImportPhoto: () -> Unit,
   onSelectTextTool: () -> Unit,
   onInsertHyperlink: () -> Unit,
@@ -641,7 +997,6 @@ fun RepositionableToolsToolbar(
       .testTag("workspace_tool_dock"),
   ) {
     if (isCollapsed) {
-      // Collapsed state preserves active tool & section in a minimal unobtrusive pill
       Row(
         modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -676,7 +1031,6 @@ fun RepositionableToolsToolbar(
       val toolButtons: @Composable () -> Unit = {
         when (activeSection) {
           ToolbarSection.PEN_AND_TOOLS -> {
-            // 1. Pen
             ToolbarToolButton(
               icon = Icons.Rounded.Create,
               label = "Pen",
@@ -685,7 +1039,6 @@ fun RepositionableToolsToolbar(
               tag = "tool_pen_button",
               onClick = { onSelectTool(EditorTool.PEN) },
             )
-            // 2. Pencil (redesigned icon)
             ToolbarToolButton(
               icon = GreatnotesIcons.Pencil,
               label = "Pencil",
@@ -694,7 +1047,6 @@ fun RepositionableToolsToolbar(
               tag = "tool_pencil_button",
               onClick = { onSelectTool(EditorTool.PENCIL) },
             )
-            // 3. Highlighter
             ToolbarToolButton(
               icon = Icons.Rounded.Brush,
               label = "Highlighter",
@@ -703,7 +1055,6 @@ fun RepositionableToolsToolbar(
               tag = "tool_highlighter_button",
               onClick = { onSelectTool(EditorTool.HIGHLIGHTER) },
             )
-            // 4. Eraser (redesigned icon)
             ToolbarToolButton(
               icon = GreatnotesIcons.Eraser,
               label = "Eraser",
@@ -711,7 +1062,6 @@ fun RepositionableToolsToolbar(
               tag = "tool_eraser_button",
               onClick = { onSelectTool(EditorTool.ERASER) },
             )
-            // 5. Shape Builder
             ToolbarToolButton(
               icon = Icons.Rounded.Category,
               label = "Shape Builder",
@@ -720,7 +1070,6 @@ fun RepositionableToolsToolbar(
               tag = "tool_shape_button",
               onClick = { onSelectTool(EditorTool.SHAPE) },
             )
-            // 6. Tape
             ToolbarToolButton(
               icon = Icons.Rounded.VisibilityOff,
               label = "Tape",
@@ -729,7 +1078,6 @@ fun RepositionableToolsToolbar(
               tag = "tool_tape_button",
               onClick = { onSelectTool(EditorTool.TAPE) },
             )
-            // 7. Laser Pointer (inline in main Pen & Tools toolbar)
             ToolbarToolButton(
               icon = GreatnotesIcons.LaserPointer,
               label = "Laser Pointer",
@@ -741,7 +1089,6 @@ fun RepositionableToolsToolbar(
           }
 
           ToolbarSection.UTILITIES -> {
-            // 1. Photo Import
             ToolbarToolButton(
               icon = Icons.Rounded.Image,
               label = "Photo Import",
@@ -749,7 +1096,6 @@ fun RepositionableToolsToolbar(
               tag = "tool_insert_image_button",
               onClick = onImportPhoto,
             )
-            // 2. Text
             ToolbarToolButton(
               icon = Icons.Rounded.TextFields,
               label = "Text",
@@ -757,7 +1103,6 @@ fun RepositionableToolsToolbar(
               tag = "tool_text_button",
               onClick = onSelectTextTool,
             )
-            // 3. Hyperlink
             ToolbarToolButton(
               icon = Icons.Rounded.AddLink,
               label = "Hyperlink",
@@ -765,7 +1110,6 @@ fun RepositionableToolsToolbar(
               tag = "tool_insert_link_button",
               onClick = onInsertHyperlink,
             )
-            // 4. Stickers
             ToolbarToolButton(
               icon = Icons.Rounded.AutoAwesomeMosaic,
               label = "Stickers",
@@ -773,7 +1117,6 @@ fun RepositionableToolsToolbar(
               tag = "tool_elements_button",
               onClick = onOpenStickers,
             )
-            // 5. Flashcards
             ToolbarToolButton(
               icon = Icons.Rounded.School,
               label = "Flashcards",
@@ -784,15 +1127,7 @@ fun RepositionableToolsToolbar(
           }
         }
 
-        // Toolbar Chrome Actions: Tool Options, Reposition Dock, Collapse
-        ToolbarToolButton(
-          icon = Icons.Rounded.Tune,
-          label = "Tool options",
-          selected = showToolProperties,
-          tag = "tool_options_button",
-          onClick = onToggleToolProperties,
-        )
-
+        // Toolbar Chrome Actions: Reposition Dock & Collapse (Pen Settings button removed)
         Box {
           ToolbarToolButton(
             icon = Icons.Rounded.Dock,
@@ -928,11 +1263,4 @@ private fun activeToolIcon(tool: EditorTool): ImageVector = when (tool) {
   EditorTool.TAPE -> Icons.Rounded.VisibilityOff
   EditorTool.LASSO -> Icons.Rounded.Gesture
   EditorTool.LASER -> GreatnotesIcons.LaserPointer
-}
-
-private fun formatShortDuration(ms: Long): String {
-  val totalSec = (ms / 1000L).coerceAtLeast(0L)
-  val min = totalSec / 60L
-  val sec = totalSec % 60L
-  return "%d:%02d".format(min, sec)
 }

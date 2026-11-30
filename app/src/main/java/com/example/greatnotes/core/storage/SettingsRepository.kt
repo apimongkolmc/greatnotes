@@ -19,6 +19,7 @@ import com.example.greatnotes.core.model.SortOption
 import com.example.greatnotes.core.model.ToolbarDockPosition
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.GreatnotesPaperColors
+import com.example.ui.theme.MaterialDesignStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -28,6 +29,7 @@ private val Context.greatnotesDataStore: DataStore<Preferences> by preferencesDa
 
 data class GreatnotesSettings(
   val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+  val materialDesignStyle: MaterialDesignStyle = MaterialDesignStyle.MATERIAL_3_EXPRESSIVE,
   val dynamicColorEnabled: Boolean = false,
   val isGridView: Boolean = true,
   val sortOption: SortOption = SortOption.LAST_MODIFIED,
@@ -51,6 +53,7 @@ data class GreatnotesSettings(
   val laserColorArgb: Long = 0xFFEF4444L,
   val externalDisplayMode: ExternalDisplayMode = ExternalDisplayMode.DEFAULT,
   val castViewLockScreenEnabled: Boolean = false,
+  val horizontalCastingEnabled: Boolean = false,
 )
 
 class SettingsRepository(private val dataStore: DataStore<Preferences>) {
@@ -59,6 +62,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
   private object Keys {
     val THEME_MODE = stringPreferencesKey("theme_mode")
+    val MATERIAL_DESIGN_STYLE = stringPreferencesKey("material_design_style")
     val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
     val IS_GRID_VIEW = booleanPreferencesKey("is_grid_view")
     val SORT_OPTION = stringPreferencesKey("sort_option")
@@ -82,6 +86,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     val LASER_COLOR_ARGB = longPreferencesKey("laser_color_argb")
     val EXTERNAL_DISPLAY_MODE = stringPreferencesKey("external_display_mode")
     val CAST_VIEW_LOCK_SCREEN = booleanPreferencesKey("cast_view_lock_screen_enabled")
+    val HORIZONTAL_CASTING = booleanPreferencesKey("horizontal_casting_enabled")
   }
 
   val settings: Flow<GreatnotesSettings> = dataStore.data.map { prefs ->
@@ -89,6 +94,9 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
       themeMode = prefs[Keys.THEME_MODE]?.let {
         runCatching { AppThemeMode.valueOf(it) }.getOrNull()
       } ?: AppThemeMode.SYSTEM,
+      materialDesignStyle = prefs[Keys.MATERIAL_DESIGN_STYLE]?.let {
+        runCatching { MaterialDesignStyle.valueOf(it) }.getOrNull()
+      } ?: MaterialDesignStyle.MATERIAL_3_EXPRESSIVE,
       dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR] ?: false,
       isGridView = prefs[Keys.IS_GRID_VIEW] ?: true,
       sortOption = prefs[Keys.SORT_OPTION]?.let {
@@ -124,11 +132,16 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
       laserColorArgb = prefs[Keys.LASER_COLOR_ARGB] ?: 0xFFEF4444L,
       externalDisplayMode = ExternalDisplayMode.fromStoredName(prefs[Keys.EXTERNAL_DISPLAY_MODE]),
       castViewLockScreenEnabled = prefs[Keys.CAST_VIEW_LOCK_SCREEN] ?: false,
+      horizontalCastingEnabled = prefs[Keys.HORIZONTAL_CASTING] ?: false,
     )
   }
 
   suspend fun setThemeMode(mode: AppThemeMode) {
     dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+  }
+
+  suspend fun setMaterialDesignStyle(style: MaterialDesignStyle) {
+    dataStore.edit { it[Keys.MATERIAL_DESIGN_STYLE] = style.name }
   }
 
   suspend fun setDynamicColor(enabled: Boolean) {
@@ -213,5 +226,9 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
   suspend fun setCastViewLockScreenEnabled(enabled: Boolean) {
     dataStore.edit { it[Keys.CAST_VIEW_LOCK_SCREEN] = enabled }
+  }
+
+  suspend fun setHorizontalCastingEnabled(enabled: Boolean) {
+    dataStore.edit { it[Keys.HORIZONTAL_CASTING] = enabled }
   }
 }

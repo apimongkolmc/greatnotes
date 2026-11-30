@@ -25,6 +25,7 @@ class MainActivity : ComponentActivity() {
       GreatnotesTheme(
         themeMode = settings.themeMode,
         dynamicColor = settings.dynamicColorEnabled,
+        designStyle = settings.materialDesignStyle,
       ) {
         GreatnotesApp(container = container)
       }

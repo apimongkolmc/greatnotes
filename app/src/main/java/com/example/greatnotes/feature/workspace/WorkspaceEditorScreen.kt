@@ -2,8 +2,11 @@ package com.example.greatnotes.feature.workspace
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -15,6 +18,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,15 +46,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -58,9 +69,17 @@ import androidx.core.content.ContextCompat
 import com.example.greatnotes.core.adaptive.LocalAdaptiveWindowProfile
 import com.example.greatnotes.core.adaptive.WorkspaceKeyShortcutResolver
 import com.example.greatnotes.core.adaptive.WorkspaceShortcutAction
+import com.example.greatnotes.core.display.CastOrientationPhase
+import com.example.greatnotes.core.display.CastOrientationReadinessSnapshot
+import com.example.greatnotes.core.display.CastOrientationState
+import com.example.greatnotes.core.display.CastOrientationStepResult
+import com.example.greatnotes.core.display.CastOrientationTransitionEngine
+import com.example.greatnotes.core.display.CastPresentationContentStage
 import com.example.greatnotes.core.display.ExternalDisplayFrameSnapshot
 import com.example.greatnotes.core.display.ExternalDisplayManager
 import com.example.greatnotes.core.display.LiveCanvasEditingOverlay
+import com.example.greatnotes.core.display.PendingDocumentOpen
+import com.example.greatnotes.core.display.findActivity
 import com.example.greatnotes.core.handwriting.EditorTool
 import com.example.greatnotes.core.handwriting.HandwritingRecognitionResult
 import com.example.greatnotes.core.model.ContextualBottomBarMode
@@ -99,11 +118,22 @@ fun WorkspaceEditorScreen(
     val ctx = LocalContext.current
     remember(ctx) { ExternalDisplayManager(ctx) }
   },
+  pendingDocumentOpen: PendingDocumentOpen? = null,
+  onBeginConfirmedDocumentLoad: (PendingDocumentOpen) -> Unit = {},
+  onConsumePendingDocumentOpen: (Long) -> Unit = {},
 ) {
   val context = LocalContext.current
+  val activity = remember(context) { context.findActivity() }
+  val configuration = LocalConfiguration.current
   val windowProfile = LocalAdaptiveWindowProfile.current
   val useInlineSidebar = isExpandedWidth || windowProfile.inlinePersistentSidebar
   var canvasViewRef by remember { mutableStateOf<GreatnotesCanvasView?>(null) }
+  var canvasWidthPx by remember { mutableIntStateOf(0) }
+  var canvasHeightPx by remember { mutableIntStateOf(0) }
+  var editorRootWidthPx by remember { mutableIntStateOf(0) }
+  var editorRootHeightPx by remember { mutableIntStateOf(0) }
+  var hasRenderedLandscapeEditorFrame by remember { mutableStateOf(false) }
+  var castOrientationState by remember { mutableStateOf(CastOrientationState()) }
   var lastBoundPageId by remember { mutableStateOf<String?>(null) }
   var showToolProperties by remember { mutableStateOf(false) }
   var showPageSidebar by remember { mutableStateOf(false) }
@@ -197,24 +227,31 @@ fun WorkspaceEditorScreen(
     ?: "Document"
 
   val navigateToPagePreservingZoomAndPosition: (Int) -> Unit = { targetIndex ->
-    val targetPage = uiState.pages.getOrNull(targetIndex)
+    val delta = targetIndex - uiState.activePageIndex
     val canvas = canvasViewRef
-    val alignedViewport = if (targetPage != null && !isWhiteboard && canvas != null && canvas.width > 0 && canvas.height > 0) {
-      PageNavigationEngine.computeAlignedViewportForPageChange(
-        currentViewport = uiState.viewport,
-        viewWidthPx = canvas.width.toFloat(),
-        viewHeightPx = canvas.height.toFloat(),
-        targetPageWidthPt = targetPage.widthPt,
-        targetPageHeightPt = targetPage.heightPt,
-        direction = settings.pageNavigationDirection,
-        goingForward = targetIndex >= uiState.activePageIndex,
+    val handledSmoothly = !isWhiteboard && !isTextDoc &&
+      (delta == 1 || delta == -1) &&
+      canvas != null &&
+      canvas.animateNavigateToAdjacentPage(delta)
+    if (!handledSmoothly) {
+      val targetPage = uiState.pages.getOrNull(targetIndex)
+      val alignedViewport = if (targetPage != null && !isWhiteboard && canvas != null && canvas.width > 0 && canvas.height > 0) {
+        PageNavigationEngine.computeAlignedViewportForPageChange(
+          currentViewport = uiState.viewport,
+          viewWidthPx = canvas.width.toFloat(),
+          viewHeightPx = canvas.height.toFloat(),
+          targetPageWidthPt = targetPage.widthPt,
+          targetPageHeightPt = targetPage.heightPt,
+          direction = settings.pageNavigationDirection,
+          goingForward = targetIndex >= uiState.activePageIndex,
+        )
+      } else null
+      viewModel.selectPage(
+        index = targetIndex,
+        revealContextualBar = true,
+        viewportOverride = alignedViewport,
       )
-    } else null
-    viewModel.selectPage(
-      index = targetIndex,
-      revealContextualBar = true,
-      viewportOverride = alignedViewport,
-    )
+    }
   }
 
   val openNewTextBoxAt: (Float, Float) -> Unit = { x, y ->
@@ -302,7 +339,7 @@ fun WorkspaceEditorScreen(
         WorkspaceShortcutAction.ZoomReset100 -> {
           val canvas = canvasViewRef
           if (canvas != null && !isTextDoc) {
-            canvas.setZoomScale(1.0f)
+            canvas.resetTo100Percent()
             true
           } else false
         }
@@ -387,10 +424,6 @@ fun WorkspaceEditorScreen(
   }
 
   DisposableEffect(externalDisplayManager) {
-    externalDisplayManager.startMonitoring(
-      initialMode = settings.externalDisplayMode,
-      initialLockScreenEnabled = settings.castViewLockScreenEnabled,
-    )
     externalDisplayManager.onEditorVisibilityChanged(true)
     onDispose {
       externalDisplayManager.onEditorVisibilityChanged(false)
@@ -398,19 +431,88 @@ fun WorkspaceEditorScreen(
     }
   }
 
-  // Push live page content, live in-progress editing actions, viewport zoom/pan, and Laser Pointer marks to Cast View
+  val prevPageEntity = uiState.pages.getOrNull(uiState.activePageIndex - 1)
+  val nextPageEntity = uiState.pages.getOrNull(uiState.activePageIndex + 1)
+  val prevSnapshot = remember(
+    prevPageEntity,
+    uiState.pageThumbnailPayloads,
+    uiState.pageThumbnailBackgrounds,
+  ) {
+    prevPageEntity?.let { prev ->
+      AdjacentPageSnapshot(
+        pageId = prev.id,
+        pageIndex = prev.pageIndex,
+        widthPt = prev.widthPt,
+        heightPt = prev.heightPt,
+        templateId = prev.templateId,
+        paperColorArgb = prev.paperColorArgb,
+        payload = uiState.pageThumbnailPayloads[prev.id],
+        backgroundBitmap = uiState.pageThumbnailBackgrounds[prev.id],
+      )
+    }
+  }
+  val nextSnapshot = remember(
+    nextPageEntity,
+    uiState.pageThumbnailPayloads,
+    uiState.pageThumbnailBackgrounds,
+  ) {
+    nextPageEntity?.let { next ->
+      AdjacentPageSnapshot(
+        pageId = next.id,
+        pageIndex = next.pageIndex,
+        widthPt = next.widthPt,
+        heightPt = next.heightPt,
+        templateId = next.templateId,
+        paperColorArgb = next.paperColorArgb,
+        payload = uiState.pageThumbnailPayloads[next.id],
+        backgroundBitmap = uiState.pageThumbnailBackgrounds[next.id],
+      )
+    }
+  }
+
+  val currentZoomPercent = remember(
+    uiState.viewport.scale,
+    uiState.activePage,
+    canvasWidthPx,
+    canvasHeightPx,
+    isWhiteboard,
+  ) {
+    if (isWhiteboard) {
+      (uiState.viewport.scale * 100f).toInt().coerceIn(15, 600)
+    } else {
+      val page = uiState.activePage
+      val fitScale = if (page != null && canvasWidthPx > 0 && canvasHeightPx > 0) {
+        PageNavigationEngine.computeFitToPageScale(
+          viewWidthPx = canvasWidthPx.toFloat(),
+          viewHeightPx = canvasHeightPx.toFloat(),
+          pageWidthPt = page.widthPt,
+          pageHeightPt = page.heightPt,
+        )
+      } else {
+        1f
+      }
+      PageNavigationEngine.computeZoomPercent(uiState.viewport.scale, fitScale)
+    }
+  }
+
+  // Push live page content, live in-progress editing actions, viewport zoom/pan, adjacent pages, and Laser Pointer marks to Cast View
   val externalFrameSnapshot = remember(
     uiState.activePage,
+    uiState.activePageIndex,
+    uiState.pages.size,
     uiState.activePageContent,
     uiState.activePageBackgroundBitmap,
+    prevSnapshot,
+    nextSnapshot,
     uiState.viewport,
     uiState.liveLaserTrail,
     uiState.selection,
     liveEditingOverlay,
     isWhiteboard,
     settings.laserFadeDurationMs,
-    canvasViewRef?.width,
-    canvasViewRef?.height,
+    settings.horizontalCastingEnabled,
+    canvasWidthPx,
+    canvasHeightPx,
   ) {
     val page = uiState.activePage
     val syncedOverlay = if (liveEditingOverlay.activeSelection != uiState.selection &&
@@ -427,18 +529,23 @@ fun WorkspaceEditorScreen(
       templateId = page?.templateId ?: PaperTemplateType.RULED.id,
       paperColorArgb = page?.paperColorArgb ?: GreatnotesPaperColors.WARM_IVORY,
       isWhiteboard = isWhiteboard,
+      activePageIndex = uiState.activePageIndex,
+      totalPageCount = uiState.pages.size,
       payload = uiState.activePageContent ?: PageContentPayload(
         pageId = page?.id.orEmpty(),
         documentId = page?.documentId.orEmpty(),
       ),
       liveEditingOverlay = syncedOverlay,
       backgroundBitmap = uiState.activePageBackgroundBitmap,
+      prevPageSnapshot = prevSnapshot,
+      nextPageSnapshot = nextSnapshot,
       mediaBaseDir = viewModel.mediaBaseDir,
       hostViewport = uiState.viewport,
-      hostCanvasWidthPx = (canvasViewRef?.width ?: 0).toFloat(),
-      hostCanvasHeightPx = (canvasViewRef?.height ?: 0).toFloat(),
+      hostCanvasWidthPx = canvasWidthPx.toFloat(),
+      hostCanvasHeightPx = canvasHeightPx.toFloat(),
       laserTrail = uiState.liveLaserTrail,
       laserFadeDurationMs = settings.laserFadeDurationMs,
+      horizontalCastingEnabled = settings.horizontalCastingEnabled,
     )
   }
 
@@ -446,11 +553,13 @@ fun WorkspaceEditorScreen(
     externalFrameSnapshot,
     settings.externalDisplayMode,
     settings.castViewLockScreenEnabled,
+    settings.horizontalCastingEnabled,
   ) {
     externalDisplayManager.updateFrame(
       snapshot = externalFrameSnapshot,
       mode = settings.externalDisplayMode,
       lockScreen = settings.castViewLockScreenEnabled,
+      horizontalCasting = settings.horizontalCastingEnabled,
     )
   }
 
@@ -461,23 +570,263 @@ fun WorkspaceEditorScreen(
     }
   }
 
+  // 4-Step Horizontal Casting Flow (ONLY when "Horizontal Casting" is toggled ON and casting in Default or Locked mode)
+  val isInMultiWindowOrFloating = remember(activity, configuration, windowProfile.isSplitScreenOrMultiWindow) {
+    val apiMultiWindow = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+      activity?.isInMultiWindowMode == true
+    } else {
+      false
+    }
+    apiMultiWindow || windowProfile.isSplitScreenOrMultiWindow
+  }
+  val isConfigLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+  val isNotebookLoaded = uiState.activeDocument != null && !uiState.isLoadingPage
+  val isCurrentPageReady = uiState.activePage != null && (uiState.activePageContent != null || isTextDoc)
+  val isEditorLayoutLandscapeNow = isConfigLandscape &&
+    editorRootWidthPx > editorRootHeightPx &&
+    editorRootWidthPx > 0 &&
+    (isTextDoc || (canvasWidthPx > canvasHeightPx && canvasWidthPx > 0))
+  val targetDocMatches = castOrientationState.targetDocumentId == null ||
+    uiState.activeDocumentId == castOrientationState.targetDocumentId
+
+  LaunchedEffect(
+    isEditorLayoutLandscapeNow,
+    isNotebookLoaded,
+    isCurrentPageReady,
+    targetDocMatches,
+    uiState.activeDocumentId,
+    uiState.activePage?.id,
+  ) {
+    if (isEditorLayoutLandscapeNow && isNotebookLoaded && isCurrentPageReady && targetDocMatches) {
+      withFrameNanos {}
+      hasRenderedLandscapeEditorFrame = true
+    } else {
+      hasRenderedLandscapeEditorFrame = false
+    }
+  }
+
+  val castOrientationSessionKey = remember(
+    externalDisplayState.activeDisplayId,
+    settings.externalDisplayMode,
+    settings.horizontalCastingEnabled,
+  ) {
+    val modeGroup = if (CastOrientationTransitionEngine.requiresHorizontalCastingFlow(
+        mode = settings.externalDisplayMode,
+        horizontalCastingEnabled = settings.horizontalCastingEnabled,
+      )
+    ) {
+      "horizontal_casting"
+    } else {
+      "natural_casting"
+    }
+    "display:${externalDisplayState.activeDisplayId ?: -1}:$modeGroup"
+  }
+
+  val orientationReadinessSnapshot = remember(
+    externalDisplayState.connectedDisplays.isNotEmpty(),
+    castOrientationSessionKey,
+    settings.externalDisplayMode,
+    settings.horizontalCastingEnabled,
+    isTextDoc,
+    uiState.activeDocumentId,
+    isNotebookLoaded,
+    isCurrentPageReady,
+    isConfigLandscape,
+    editorRootWidthPx,
+    editorRootHeightPx,
+    canvasWidthPx,
+    canvasHeightPx,
+    hasRenderedLandscapeEditorFrame,
+    externalDisplayState.actualSharedWidthPx,
+    externalDisplayState.actualSharedHeightPx,
+    isInMultiWindowOrFloating,
+    activity,
+  ) {
+    CastOrientationReadinessSnapshot(
+      hasConnectedDestination = externalDisplayState.connectedDisplays.isNotEmpty(),
+      sessionKey = castOrientationSessionKey,
+      mode = settings.externalDisplayMode,
+      horizontalCastingEnabled = settings.horizontalCastingEnabled,
+      isEditorActive = true,
+      isTextDocument = isTextDoc,
+      activeDocumentId = uiState.activeDocumentId,
+      isNotebookLoaded = isNotebookLoaded,
+      isCurrentPageReady = isCurrentPageReady,
+      isConfigLandscape = isConfigLandscape,
+      editorWidthPx = editorRootWidthPx,
+      editorHeightPx = editorRootHeightPx,
+      canvasWidthPx = canvasWidthPx,
+      canvasHeightPx = canvasHeightPx,
+      hasRenderedLandscapeEditorFrame = hasRenderedLandscapeEditorFrame,
+      isSharedDisplayAvailable = externalDisplayState.connectedDisplays.isNotEmpty() &&
+        externalDisplayState.actualSharedWidthPx > 0 &&
+        externalDisplayState.actualSharedHeightPx > 0,
+      actualSharedWidthPx = externalDisplayState.actualSharedWidthPx,
+      actualSharedHeightPx = externalDisplayState.actualSharedHeightPx,
+      isInMultiWindowOrFloatingMode = isInMultiWindowOrFloating,
+      isActivityOrientationControlSupported = activity != null,
+    )
+  }
+
+  val applyOrientationStep: (CastOrientationStepResult) -> Unit = { step ->
+    castOrientationState = step.state
+    externalDisplayManager.setOrientationLimitationNote(step.state.limitationMessage)
+    externalDisplayManager.setPresentationContentStage(step.state.presentationContentStage)
+    if (step.requestLandscapeRotationLock) {
+      runCatching {
+        activity?.requestedOrientation = CastOrientationTransitionEngine.TARGET_LANDSCAPE_ORIENTATION
+      }
+    } else if (step.restoreRequestedOrientation != null) {
+      runCatching {
+        activity?.requestedOrientation = step.restoreRequestedOrientation
+      }
+    }
+    step.triggerDocumentLoad?.let { docReq ->
+      onBeginConfirmedDocumentLoad(docReq)
+    }
+    step.consumePendingRequestId?.let { reqId ->
+      onConsumePendingDocumentOpen(reqId)
+    }
+  }
+
+  // Step 1: User opens a note -> if Horizontal Casting is ON (Default/Locked), phone rotates horizontal,
+  // casted screen mirrors phone screen, and loading text rotates -90° if previously vertical.
+  LaunchedEffect(pendingDocumentOpen?.requestId, editorRootWidthPx > 0 && editorRootHeightPx > 0) {
+    val pending = pendingDocumentOpen ?: return@LaunchedEffect
+    if (editorRootWidthPx <= 0 || editorRootHeightPx <= 0) return@LaunchedEffect
+    if (castOrientationState.targetRequestId == pending.requestId) return@LaunchedEffect
+
+    val currentRequested = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    val step = CastOrientationTransitionEngine.beginManualNoteOpen(
+      currentState = castOrientationState,
+      pendingOpen = pending,
+      snapshot = orientationReadinessSnapshot,
+      currentActivityRequestedOrientation = currentRequested,
+    )
+    applyOrientationStep(step)
+    step.state.limitationMessage?.let { msg -> viewModel.showMessage(msg) }
+  }
+
+  // Reconcile Step 3 -> Step 4 completion, disconnects, mode switches, or Horizontal Casting toggles
+  LaunchedEffect(orientationReadinessSnapshot, pendingDocumentOpen?.requestId) {
+    if (editorRootWidthPx <= 0 || editorRootHeightPx <= 0) return@LaunchedEffect
+    if (pendingDocumentOpen != null && castOrientationState.targetRequestId != pendingDocumentOpen.requestId) {
+      return@LaunchedEffect
+    }
+    val currentRequested = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    val step = CastOrientationTransitionEngine.reconcile(
+      currentState = castOrientationState,
+      snapshot = orientationReadinessSnapshot,
+      currentActivityRequestedOrientation = currentRequested,
+    )
+    applyOrientationStep(step)
+  }
+
+  val latestOrientationSnapshot by rememberUpdatedState(orientationReadinessSnapshot)
+
+  // Step 2: Confirm screen is in horizontal mode — if not, wait 0.25s and retry up to 8 times!
+  LaunchedEffect(castOrientationState.phase, castOrientationState.initializationId) {
+    if (castOrientationState.phase == CastOrientationPhase.STEP_1_ROTATING_PHONE_HORIZONTAL ||
+      castOrientationState.phase == CastOrientationPhase.STEP_2_CONFIRMING_HORIZONTAL
+    ) {
+      while (castOrientationState.phase == CastOrientationPhase.STEP_1_ROTATING_PHONE_HORIZONTAL ||
+        castOrientationState.phase == CastOrientationPhase.STEP_2_CONFIRMING_HORIZONTAL
+      ) {
+        val step = CastOrientationTransitionEngine.evaluateHorizontalConfirmationCheck(
+          currentState = castOrientationState,
+          snapshot = latestOrientationSnapshot,
+        )
+        applyOrientationStep(step)
+        step.state.limitationMessage?.let { msg -> viewModel.showMessage(msg) }
+        val retryDelay = step.scheduleHorizontalRetryDelayMs
+        if (retryDelay != null && step.state.phase == CastOrientationPhase.STEP_2_CONFIRMING_HORIZONTAL) {
+          delay(retryDelay)
+        } else {
+          break
+        }
+      }
+    }
+  }
+
+  // Step 3: Screen Sharing starts showing Default/Locked Document Loading Screen on both screens;
+  // unlock device orientation after 1 second so the phone returns to portrait while notes finish loading!
+  LaunchedEffect(
+    castOrientationState.phase,
+    castOrientationState.initializationId,
+    castOrientationState.hasUnlockedDeviceOrientationInStep3,
+  ) {
+    if (castOrientationState.phase == CastOrientationPhase.STEP_3_SCREEN_SHARING_LOADING &&
+      !castOrientationState.hasUnlockedDeviceOrientationInStep3
+    ) {
+      delay(CastOrientationTransitionEngine.STEP_3_DEVICE_UNLOCK_DELAY_MS)
+      val step = CastOrientationTransitionEngine.onStep3DeviceUnlockTimerElapsed(
+        currentState = castOrientationState,
+        snapshot = latestOrientationSnapshot,
+      )
+      applyOrientationStep(step)
+    }
+  }
+
+  // Always restore Rotation Lock & reset presentation stage cleanly when leaving the workspace editor
+  DisposableEffect(activity) {
+    onDispose {
+      if (activity?.isChangingConfigurations != true && castOrientationState.isRotationLockActive) {
+        val restore = castOrientationState.savedOriginalRequestedOrientation
+          ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        runCatching {
+          activity?.requestedOrientation = restore
+        }
+      }
+      externalDisplayManager.setPresentationContentStage(CastPresentationContentStage.LIVE_DOCUMENT)
+      externalDisplayManager.setOrientationLimitationNote(null)
+      castOrientationState.targetRequestId?.let { onConsumePendingDocumentOpen(it) }
+    }
+  }
+
   val surroundColor = MaterialTheme.colorScheme.surfaceContainerHigh.toArgb()
   val horizontalSafeInsets = WindowInsets.displayCutout
     .union(WindowInsets.navigationBars)
     .only(WindowInsetsSides.Horizontal)
 
-  Scaffold(
+  Box(
     modifier = modifier
       .fillMaxSize()
-      .onPreviewKeyEvent { keyEvent ->
-        val action = WorkspaceKeyShortcutResolver.resolveComposeKeyEvent(keyEvent)
-        if (action != null) executeShortcutAction(action) else false
+      .onGloballyPositioned { coords ->
+        if (editorRootWidthPx != coords.size.width) editorRootWidthPx = coords.size.width
+        if (editorRootHeightPx != coords.size.height) editorRootHeightPx = coords.size.height
       },
+  ) {
+    Scaffold(
+      modifier = Modifier
+        .fillMaxSize()
+        .onPreviewKeyEvent { keyEvent ->
+          val action = WorkspaceKeyShortcutResolver.resolveComposeKeyEvent(keyEvent)
+          if (action != null) executeShortcutAction(action) else false
+        },
     containerColor = MaterialTheme.colorScheme.surface,
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     topBar = {
       Column {
-        // Section 3.1 Top Bar: Strictly [Back to Home] [Document Name] [Share]
+        val handleLassoToggle: () -> Unit = {
+          if (!isTextDoc) {
+            if (uiState.activeTool == EditorTool.LASSO) {
+              showToolProperties = !showToolProperties
+            } else {
+              viewModel.selectTool(EditorTool.LASSO)
+              showToolProperties = false
+            }
+          }
+        }
+        val handleSelectSection: (ToolbarSection) -> Unit = { section ->
+          viewModel.selectToolbarSection(section)
+          if (settings.toolbarCollapsed) {
+            scope.launch { settingsRepository.setToolbarCollapsed(false) }
+          }
+        }
+
+        // Row 1: Responsive Top Bar
+        // - Phone: [Back] [Document Title] [Share] [Hamburger ☰]
+        // - Tablet / High-DPI / Chromebook: [Back] [Document Title] [Lasso] [Tools|Utilities] [Record] [Hamburger ☰] [Share]
         WorkspaceTopBar(
           documentTitle = activeDocTitle,
           isShareEnabled = uiState.activeDocument != null && !uiState.isExporting,
@@ -486,43 +835,27 @@ fun WorkspaceEditorScreen(
             onNavigateBackToLibrary()
           },
           onShareClick = { showExportDialog = true },
-        )
-
-        // Section 3.2 Section Bar: [Lasso] [Pen & Tools] [Utilities] [Record]
-        WorkspaceSectionBar(
+          useTabletTopBarAndTabs = windowProfile.useTabletTopBarAndTabs,
           activeSection = uiState.activeToolbarSection,
           isLassoSelected = uiState.activeTool == EditorTool.LASSO,
           isReadOnly = uiState.isReadOnly,
           recorderState = uiState.audioRecorderState,
           showSectionSelectors = !isTextDoc,
-          onLassoClick = {
-            if (!isTextDoc) {
-              if (uiState.activeTool == EditorTool.LASSO) {
-                showToolProperties = !showToolProperties
-              } else {
-                viewModel.selectTool(EditorTool.LASSO)
-                showToolProperties = false
-              }
-            }
-          },
-          onSelectSection = { section -> viewModel.selectToolbarSection(section) },
+          onLassoClick = handleLassoToggle,
+          onSelectSection = handleSelectSection,
           onRecordClick = { showAudioSheet = true },
-        )
-
-        // Section 4.3 Sidebar & Page Navigation: [SidebarButton] [←] [PG] of [TPG] [→]
-        SidebarAndPageNavStrip(
           showPageSidebar = showPageSidebar,
           isWhiteboard = isWhiteboard,
           isTextDoc = isTextDoc,
           currentPageOneBased = if (uiState.pages.isEmpty()) 0 else uiState.activePageIndex + 1,
           totalPages = uiState.pages.size,
-          isReadOnly = uiState.isReadOnly,
           isBookmarked = uiState.activePage?.isBookmarked == true,
           isExternalDisplayPresenting = externalDisplayState.isCastViewActive,
           hasExternalDisplayConnected = externalDisplayState.connectedDisplays.isNotEmpty(),
           onToggleSidebar = { showPageSidebar = !showPageSidebar },
           onPrevPage = { navigateToPagePreservingZoomAndPosition(uiState.activePageIndex - 1) },
           onNextPage = { navigateToPagePreservingZoomAndPosition(uiState.activePageIndex + 1) },
+          onAddPageAfterCurrent = { viewModel.addPage(insertAfterCurrent = true) },
           onOpenExternalDisplay = {
             externalDisplayManager.refreshDisplays()
             showExternalDisplaySheet = true
@@ -541,6 +874,34 @@ fun WorkspaceEditorScreen(
           onFitWhiteboardContent = { canvasViewRef?.fitToContent() },
           onCenterWhiteboardOrigin = { canvasViewRef?.centerOnOrigin() },
         )
+
+        // Row 2:
+        // - Tablet / High-DPI / Chromebook ("Googlebooks"): Open Document Tabs Bar
+        // - Phone: Icon-only [Lasso (left)] [Tools | Utilities (middle)] [Record (right)]
+        if (windowProfile.useTabletTopBarAndTabs) {
+          WorkspaceTabletTabsBar(
+            openTabs = uiState.openTabs,
+            activeDocumentId = uiState.activeDocumentId,
+            onSelectTab = { docId -> viewModel.switchToTab(docId) },
+            onCloseTab = { docId -> viewModel.closeTab(docId) },
+            onOpenNewTabFromLibrary = {
+              viewModel.flushPendingSaves()
+              onNavigateBackToLibrary()
+            },
+          )
+        } else {
+          WorkspaceSectionBar(
+            activeSection = uiState.activeToolbarSection,
+            isLassoSelected = uiState.activeTool == EditorTool.LASSO,
+            isReadOnly = uiState.isReadOnly,
+            recorderState = uiState.audioRecorderState,
+            showSectionSelectors = !isTextDoc,
+            onLassoClick = handleLassoToggle,
+            onSelectSection = handleSelectSection,
+            onRecordClick = { showAudioSheet = true },
+            isTextDoc = isTextDoc,
+          )
+        }
       }
     },
   ) { innerPadding ->
@@ -560,6 +921,7 @@ fun WorkspaceEditorScreen(
             uiState = uiState,
             viewModel = viewModel,
             onClose = { showPageSidebar = false },
+            onSelectPage = navigateToPagePreservingZoomAndPosition,
           )
         }
       }
@@ -602,45 +964,6 @@ fun WorkspaceEditorScreen(
               modifier = Modifier.fillMaxSize(),
             )
           } else if (activePage != null) {
-            val prevPageEntity = uiState.pages.getOrNull(uiState.activePageIndex - 1)
-            val nextPageEntity = uiState.pages.getOrNull(uiState.activePageIndex + 1)
-            val prevSnapshot = remember(
-              prevPageEntity,
-              uiState.pageThumbnailPayloads,
-              uiState.pageThumbnailBackgrounds,
-            ) {
-              prevPageEntity?.let { prev ->
-                AdjacentPageSnapshot(
-                  pageId = prev.id,
-                  pageIndex = prev.pageIndex,
-                  widthPt = prev.widthPt,
-                  heightPt = prev.heightPt,
-                  templateId = prev.templateId,
-                  paperColorArgb = prev.paperColorArgb,
-                  payload = uiState.pageThumbnailPayloads[prev.id],
-                  backgroundBitmap = uiState.pageThumbnailBackgrounds[prev.id],
-                )
-              }
-            }
-            val nextSnapshot = remember(
-              nextPageEntity,
-              uiState.pageThumbnailPayloads,
-              uiState.pageThumbnailBackgrounds,
-            ) {
-              nextPageEntity?.let { next ->
-                AdjacentPageSnapshot(
-                  pageId = next.id,
-                  pageIndex = next.pageIndex,
-                  widthPt = next.widthPt,
-                  heightPt = next.heightPt,
-                  templateId = next.templateId,
-                  paperColorArgb = next.paperColorArgb,
-                  payload = uiState.pageThumbnailPayloads[next.id],
-                  backgroundBitmap = uiState.pageThumbnailBackgrounds[next.id],
-                )
-              }
-            }
-
             AndroidView(
               factory = { ctx ->
                 GreatnotesCanvasView(ctx).apply {
@@ -686,6 +1009,12 @@ fun WorkspaceEditorScreen(
                 canvasView.onContinuousPageChanged = { newIndex, syncedViewport ->
                   viewModel.onContinuousPageChanged(newIndex, syncedViewport)
                 }
+                canvasView.onSinglePageTransitionProgressChanged = { progress, committedTargetPageIndex ->
+                  externalDisplayManager.updateSinglePageTransitionProgress(
+                    progress = progress,
+                    committedTargetPageIndex = committedTargetPageIndex,
+                  )
+                }
                 canvasView.onPagePanInteraction = { viewModel.triggerPageNavBar() }
                 canvasView.onEdgeDragProgress = { dir, prog ->
                   edgeDragDirection = dir
@@ -704,6 +1033,10 @@ fun WorkspaceEditorScreen(
                 }
                 canvasView.onTapeToggled = { tapeId -> viewModel.toggleTapeReveal(tapeId) }
                 canvasView.onShortcutAction = { action -> executeShortcutAction(action) }
+                canvasView.onCanvasSizeChanged = { w, h ->
+                  if (canvasWidthPx != w) canvasWidthPx = w
+                  if (canvasHeightPx != h) canvasHeightPx = h
+                }
                 canvasView.onTextBoxTapped = { box ->
                   if (!uiState.isReadOnly) {
                     editingTextBox = box to true
@@ -774,6 +1107,9 @@ fun WorkspaceEditorScreen(
           if (!isTextDoc && !isWhiteboard && activePage != null && !uiState.isReadOnly) {
             EdgeDragPageHandles(
               enabled = canCreatePageAtEndBoundary,
+              activePageIndex = uiState.activePageIndex,
+              totalPageCount = uiState.pages.size,
+              pageNavigationDirection = settings.pageNavigationDirection,
               onProgressChanged = { dir, prog ->
                 edgeDragDirection = dir
                 edgeDragProgress = prog
@@ -824,27 +1160,31 @@ fun WorkspaceEditorScreen(
               shapeColorArgb = uiState.shapeColorArgb,
               tapeColorArgb = uiState.tapeColorArgb,
               laserColorArgb = settings.laserColorArgb,
-              showToolProperties = showToolProperties,
               showElementsSheet = showElementsSheet,
               showStudySheet = showStudySheet,
               onSelectTool = { tool ->
-                if (uiState.activeTool == tool) {
+                if (uiState.isReadOnly && tool != EditorTool.LASER) {
+                  viewModel.showMessage("Read-only mode is active — open menu to unlock editing")
+                } else if (uiState.activeTool == tool) {
                   showToolProperties = !showToolProperties
                 } else {
                   viewModel.selectTool(tool)
                   showToolProperties = false
                 }
               },
-              onToggleToolProperties = { showToolProperties = !showToolProperties },
               onImportPhoto = {
-                if (!uiState.isReadOnly) {
+                if (uiState.isReadOnly) {
+                  viewModel.showMessage("Read-only mode is active — tap the lock icon to insert photos")
+                } else {
                   imagePickerLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                   )
                 }
               },
               onSelectTextTool = {
-                if (!uiState.isReadOnly) {
+                if (uiState.isReadOnly) {
+                  viewModel.showMessage("Read-only mode is active — tap the lock icon to edit text")
+                } else {
                   if (uiState.activeTool == EditorTool.TEXT) {
                     showToolProperties = !showToolProperties
                   } else {
@@ -853,10 +1193,18 @@ fun WorkspaceEditorScreen(
                 }
               },
               onInsertHyperlink = {
-                if (!uiState.isReadOnly) openNewHyperlink()
+                if (uiState.isReadOnly) {
+                  viewModel.showMessage("Read-only mode is active — tap the lock icon to insert hyperlinks")
+                } else {
+                  openNewHyperlink()
+                }
               },
               onOpenStickers = {
-                if (!uiState.isReadOnly) showElementsSheet = true
+                if (uiState.isReadOnly) {
+                  viewModel.showMessage("Read-only mode is active — tap the lock icon to insert stickers")
+                } else {
+                  showElementsSheet = true
+                }
               },
               onOpenFlashcards = {
                 showStudySheet = true
@@ -1024,6 +1372,7 @@ fun WorkspaceEditorScreen(
               currentPageOneBased = if (uiState.pages.isEmpty()) 0 else uiState.activePageIndex + 1,
               totalPages = uiState.pages.size,
               zoomScale = uiState.viewport.scale,
+              zoomPercent = currentZoomPercent,
               canUndo = uiState.canUndo,
               canRedo = uiState.canRedo,
               isReadOnly = uiState.isReadOnly,
@@ -1033,7 +1382,7 @@ fun WorkspaceEditorScreen(
               onZoomIn = { canvasViewRef?.zoomBy(1.2f) },
               onZoomFit = { canvasViewRef?.fitToPage() },
               onZoomFitWidth = { canvasViewRef?.fitToWidth() },
-              onZoomReset100 = { canvasViewRef?.setZoomScale(1.0f) },
+              onZoomReset100 = { canvasViewRef?.resetTo100Percent() },
               onUndo = { viewModel.undo() },
               onRedo = { viewModel.redo() },
               modifier = Modifier
@@ -1042,8 +1391,26 @@ fun WorkspaceEditorScreen(
             )
           }
 
-          // Compact-screen Slide-Over Page & Outline Sidebar Drawer
+          // Compact-screen Slide-Over Page & Outline Sidebar Drawer with click-to-dismiss scrim
           if (!useInlineSidebar) {
+            androidx.compose.animation.AnimatedVisibility(
+              visible = showPageSidebar,
+              enter = fadeIn(),
+              exit = fadeOut(),
+              modifier = Modifier
+                .fillMaxSize()
+                .zIndex(5.5f),
+            ) {
+              Box(
+                modifier = Modifier
+                  .fillMaxSize()
+                  .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.36f))
+                  .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                  ) { showPageSidebar = false },
+              )
+            }
             androidx.compose.animation.AnimatedVisibility(
               visible = showPageSidebar,
               enter = slideInHorizontally { -it } + fadeIn(),
@@ -1056,11 +1423,27 @@ fun WorkspaceEditorScreen(
                 uiState = uiState,
                 viewModel = viewModel,
                 onClose = { showPageSidebar = false },
+                onSelectPage = navigateToPagePreservingZoomAndPosition,
               )
             }
           }
         }
       }
+    }
+    }
+
+    val showInitialPendingStageA = pendingDocumentOpen != null &&
+      castOrientationState.targetRequestId != pendingDocumentOpen.requestId
+    if (castOrientationState.showDeviceLoadingScreen || showInitialPendingStageA) {
+      CastLandscapeTransitionLoadingOverlay(
+        rotationDegrees = if (showInitialPendingStageA && !isConfigLandscape) {
+          CastOrientationTransitionEngine.LOADING_TEXT_ROTATION_DEGREES
+        } else {
+          castOrientationState.loadingTextRotationDegrees
+        },
+        isDocumentLoadingStage = castOrientationState.phase == CastOrientationPhase.STEP_3_SCREEN_SHARING_LOADING,
+        modifier = Modifier.zIndex(10f),
+      )
     }
   }
 
@@ -1245,6 +1628,7 @@ fun WorkspaceEditorScreen(
       displayState = externalDisplayState,
       selectedMode = settings.externalDisplayMode,
       lockScreenEnabled = settings.castViewLockScreenEnabled,
+      horizontalCastingEnabled = settings.horizontalCastingEnabled,
       onSelectMode = { mode ->
         scope.launch { settingsRepository.setExternalDisplayMode(mode) }
         externalDisplayManager.updateMode(mode)
@@ -1252,6 +1636,10 @@ fun WorkspaceEditorScreen(
       onToggleLockScreen = { enabled ->
         scope.launch { settingsRepository.setCastViewLockScreenEnabled(enabled) }
         externalDisplayManager.updateLockScreenEnabled(enabled)
+      },
+      onToggleHorizontalCasting = { enabled ->
+        scope.launch { settingsRepository.setHorizontalCastingEnabled(enabled) }
+        externalDisplayManager.updateHorizontalCastingEnabled(enabled)
       },
       onSelectDestination = { displayId ->
         externalDisplayManager.selectDestination(displayId)

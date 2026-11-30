@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -114,6 +115,7 @@ fun PageSidebarPanel(
   viewModel: WorkspaceViewModel,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
+  onSelectPage: (Int) -> Unit = { viewModel.selectPage(it) },
 ) {
   val context = LocalContext.current
   var activeTab by remember { mutableStateOf(SidebarTab.PAGES) }
@@ -126,12 +128,21 @@ fun PageSidebarPanel(
   var showAddOutlineDialog by remember { mutableStateOf(false) }
   var renamingOutlineItem by remember { mutableStateOf<OutlineItemEntity?>(null) }
 
-  LaunchedEffect(uiState.pages.size) {
-    viewModel.loadAllPagePayloadsForThumbnails()
-  }
-
   val visiblePages = remember(uiState.pages, bookmarksOnly) {
     if (bookmarksOnly) uiState.pages.filter { it.isBookmarked } else uiState.pages
+  }
+  val pagesListState = rememberLazyListState()
+
+  LaunchedEffect(uiState.activePageIndex, activeTab, bookmarksOnly, visiblePages.size) {
+    if (activeTab == SidebarTab.PAGES && visiblePages.isNotEmpty()) {
+      val targetListIndex = visiblePages.indexOfFirst { it.pageIndex == uiState.activePageIndex }
+      if (targetListIndex >= 0) {
+        val visibleRange = pagesListState.layoutInfo.visibleItemsInfo.map { it.index }
+        if (visibleRange.isEmpty() || targetListIndex !in visibleRange) {
+          pagesListState.animateScrollToItem(targetListIndex)
+        }
+      }
+    }
   }
 
   val windowProfile = LocalAdaptiveWindowProfile.current
@@ -348,8 +359,9 @@ fun PageSidebarPanel(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-        // Live Page Thumbnails List
+        // Live Page Thumbnails List (lazily loads payloads/backgrounds only for visible cards)
         LazyColumn(
+          state = pagesListState,
           modifier = Modifier.weight(1f),
           contentPadding = PaddingValues(12.dp),
           verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -366,11 +378,12 @@ fun PageSidebarPanel(
               isActive = isActive,
               isMultiSelectMode = isMultiSelectMode,
               isChecked = isChecked,
+              onRequestThumbnailData = { viewModel.ensureThumbnailDataLoaded(page) },
               onClick = {
                 if (isMultiSelectMode) {
                   selectedPageIds = if (isChecked) selectedPageIds - page.id else selectedPageIds + page.id
                 } else {
-                  viewModel.selectPage(page.pageIndex)
+                  onSelectPage(page.pageIndex)
                 }
               },
               onToggleBookmark = { viewModel.togglePageBookmark(page.id, !page.isBookmarked) },
@@ -397,7 +410,7 @@ fun PageSidebarPanel(
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
           IconButton(
-            onClick = { viewModel.selectPage(uiState.activePageIndex - 1, revealContextualBar = true) },
+            onClick = { onSelectPage(uiState.activePageIndex - 1) },
             enabled = uiState.activePageIndex > 0,
             modifier = Modifier.testTag("sidebar_prev_page_btn"),
           ) {
@@ -419,7 +432,7 @@ fun PageSidebarPanel(
             )
           }
           IconButton(
-            onClick = { viewModel.selectPage(uiState.activePageIndex + 1, revealContextualBar = true) },
+            onClick = { onSelectPage(uiState.activePageIndex + 1) },
             enabled = uiState.activePageIndex < uiState.pages.lastIndex,
             modifier = Modifier.testTag("sidebar_next_page_btn"),
           ) {
@@ -548,7 +561,9 @@ fun PageSidebarPanel(
       currentPageOneBased = uiState.activePageIndex + 1,
       onDismiss = { showJumpDialog = false },
       onJump = { target ->
-        viewModel.jumpToPageNumber(target)
+        if (uiState.pages.isNotEmpty()) {
+          onSelectPage((target - 1).coerceIn(0, uiState.pages.lastIndex))
+        }
         showJumpDialog = false
       },
     )
@@ -608,6 +623,7 @@ private fun PageThumbnailCard(
   isActive: Boolean,
   isMultiSelectMode: Boolean,
   isChecked: Boolean,
+  onRequestThumbnailData: () -> Unit,
   onClick: () -> Unit,
   onToggleBookmark: () -> Unit,
   onMoveUp: () -> Unit,
@@ -620,7 +636,10 @@ private fun PageThumbnailCard(
 ) {
   var showMenu by remember { mutableStateOf(false) }
   val ratio = (page.widthPt / page.heightPt).coerceIn(0.55f, 1.8f)
-  val bitmapPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
+
+  LaunchedEffect(page.id, page.contentVersion, page.templateId, page.rotationDeg) {
+    onRequestThumbnailData()
+  }
 
   Surface(
     shape = RoundedCornerShape(18.dp),

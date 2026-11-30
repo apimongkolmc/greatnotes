@@ -34,13 +34,11 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FolderShared
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -57,7 +55,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,7 +81,11 @@ import com.example.greatnotes.core.adaptive.NavigationLayoutType
 import com.example.greatnotes.core.adaptive.ProvideAdaptiveWindowProfile
 import com.example.greatnotes.core.adaptive.adaptiveFocusableHighlight
 import com.example.greatnotes.core.adaptive.rememberAdaptiveWindowProfile
+import com.example.greatnotes.core.display.CastOrientationTransitionEngine
+import com.example.greatnotes.core.display.CastPresentationContentStage
 import com.example.greatnotes.core.display.ExternalDisplayManager
+import com.example.greatnotes.core.display.PendingDocumentOpen
+import com.example.greatnotes.core.display.findActivity
 import com.example.greatnotes.feature.library.LibraryScreen
 import com.example.greatnotes.feature.library.LibrarySection
 import com.example.greatnotes.feature.library.LibraryViewModel
@@ -104,15 +109,13 @@ private data class TopNavItem(
 )
 
 private val compactNavItems = listOf(
-  TopNavItem("documents", "Documents", Icons.Rounded.AutoStories, Icons.Outlined.AutoStories),
-  TopNavItem("favorites", "Favorites", Icons.Rounded.Star, Icons.Outlined.StarBorder),
+  TopNavItem("documents", "Notes", Icons.Rounded.AutoStories, Icons.Outlined.AutoStories),
   TopNavItem("search", "Search", Icons.Rounded.Search, Icons.Outlined.Search),
   TopNavItem("settings", "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings),
 )
 
 private val railNavItems = listOf(
-  TopNavItem("documents", "Documents", Icons.Rounded.AutoStories, Icons.Outlined.AutoStories),
-  TopNavItem("favorites", "Favorites", Icons.Rounded.Star, Icons.Outlined.StarBorder),
+  TopNavItem("documents", "Notes", Icons.Rounded.AutoStories, Icons.Outlined.AutoStories),
   TopNavItem("shared", "Shared", Icons.Rounded.FolderShared, Icons.Outlined.FolderShared),
   TopNavItem("trash", "Trash", Icons.Rounded.Delete, Icons.Outlined.Delete),
   TopNavItem("search", "Search", Icons.Rounded.Search, Icons.Outlined.Search),
@@ -148,23 +151,32 @@ fun GreatnotesApp(
   val recoveryReport by container.recoveryReport.collectAsStateWithLifecycle()
 
   val context = LocalContext.current
-  val activity = context as? Activity
+  val activity = remember(context) { context.findActivity() }
   val externalDisplayManager = remember(context) { ExternalDisplayManager(context) }
 
   val backStackEntry by navController.currentBackStackEntryAsState()
   val currentRoute = backStackEntry?.destination?.route ?: GreatnotesRoutes.ROUTE_LIBRARY
   val isInWorkspace = currentRoute == GreatnotesRoutes.ROUTE_WORKSPACE
 
-  LaunchedEffect(
-    libraryState.settings.externalDisplayMode,
-    libraryState.settings.castViewLockScreenEnabled,
-  ) {
+  DisposableEffect(externalDisplayManager) {
     externalDisplayManager.startMonitoring(
       initialMode = libraryState.settings.externalDisplayMode,
       initialLockScreenEnabled = libraryState.settings.castViewLockScreenEnabled,
+      initialHorizontalCastingEnabled = libraryState.settings.horizontalCastingEnabled,
     )
+    onDispose {}
+  }
+
+  LaunchedEffect(libraryState.settings.externalDisplayMode) {
     externalDisplayManager.updateMode(libraryState.settings.externalDisplayMode)
+  }
+
+  LaunchedEffect(libraryState.settings.castViewLockScreenEnabled) {
     externalDisplayManager.updateLockScreenEnabled(libraryState.settings.castViewLockScreenEnabled)
+  }
+
+  LaunchedEffect(libraryState.settings.horizontalCastingEnabled) {
+    externalDisplayManager.updateHorizontalCastingEnabled(libraryState.settings.horizontalCastingEnabled)
   }
 
   LaunchedEffect(isInWorkspace) {
@@ -178,9 +190,10 @@ fun GreatnotesApp(
       val changingConfigs = activity?.isChangingConfigurations == true
       val finishing = activity?.isFinishing == true
       when (event) {
-        Lifecycle.Event.ON_START,
-        Lifecycle.Event.ON_RESUME,
-        -> {
+        Lifecycle.Event.ON_START -> {
+          externalDisplayManager.onHostActivityStarted()
+        }
+        Lifecycle.Event.ON_RESUME -> {
           externalDisplayManager.onHostActivityForegrounded()
         }
         Lifecycle.Event.ON_PAUSE -> {
@@ -254,9 +267,34 @@ fun GreatnotesApp(
     }
   }
 
+  var pendingScreenShareDocumentOpen by remember { mutableStateOf<PendingDocumentOpen?>(null) }
+  var documentOpenRequestCounter by remember { mutableLongStateOf(0L) }
+
   val openDocInWorkspace: (String, String?) -> Unit = { docId, pageId ->
-    workspaceViewModel.openDocument(docId, pageId)
-    navController.navigate(GreatnotesRoutes.ROUTE_WORKSPACE) { launchSingleTop = true }
+    val hasSharedDisplay = externalDisplayManager.state.value.connectedDisplays.isNotEmpty()
+    val requiresHorizontalFlow = CastOrientationTransitionEngine.requiresHorizontalCastingFlow(
+      mode = libraryState.settings.externalDisplayMode,
+      horizontalCastingEnabled = libraryState.settings.horizontalCastingEnabled,
+    )
+    if (hasSharedDisplay && requiresHorizontalFlow) {
+      // Horizontal Casting Step 1: Defer document load & temporarily mirror phone screen
+      // while rotating phone horizontally and confirming horizontal mode before Step 3!
+      documentOpenRequestCounter += 1L
+      externalDisplayManager.setPresentationContentStage(
+        CastPresentationContentStage.MIRROR_PHONE_DURING_ROTATION,
+      )
+      pendingScreenShareDocumentOpen = PendingDocumentOpen(
+        documentId = docId,
+        initialPageId = pageId,
+        requestId = documentOpenRequestCounter,
+      )
+      navController.navigate(GreatnotesRoutes.ROUTE_WORKSPACE) { launchSingleTop = true }
+    } else {
+      pendingScreenShareDocumentOpen = null
+      externalDisplayManager.setPresentationContentStage(CastPresentationContentStage.LIVE_DOCUMENT)
+      workspaceViewModel.openDocument(docId, pageId)
+      navController.navigate(GreatnotesRoutes.ROUTE_WORKSPACE) { launchSingleTop = true }
+    }
   }
 
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -519,6 +557,15 @@ fun GreatnotesApp(
                       navController.popBackStack(GreatnotesRoutes.ROUTE_LIBRARY, inclusive = false)
                     },
                     externalDisplayManager = externalDisplayManager,
+                    pendingDocumentOpen = pendingScreenShareDocumentOpen,
+                    onBeginConfirmedDocumentLoad = { req ->
+                      workspaceViewModel.openDocument(req.documentId, req.initialPageId)
+                    },
+                    onConsumePendingDocumentOpen = { reqId ->
+                      if (pendingScreenShareDocumentOpen?.requestId == reqId) {
+                        pendingScreenShareDocumentOpen = null
+                      }
+                    },
                   )
                 }
               }

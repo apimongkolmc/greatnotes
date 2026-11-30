@@ -78,6 +78,7 @@ fun ContextualBottomBar(
   onUndo: () -> Unit,
   onRedo: () -> Unit,
   modifier: Modifier = Modifier,
+  zoomPercent: Int = (zoomScale * 100f).roundToInt().coerceIn(15, 600),
 ) {
   AnimatedVisibility(
     visible = mode != ContextualBottomBarMode.HIDDEN,
@@ -152,8 +153,6 @@ fun ContextualBottomBar(
             }
 
             ContextualBottomBarMode.ZOOM -> {
-              val zoomPercent = (zoomScale * 100f).roundToInt().coerceIn(15, 600)
-
               IconButton(
                 onClick = onZoomOut,
                 modifier = Modifier

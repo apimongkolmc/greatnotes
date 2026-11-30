@@ -296,10 +296,10 @@ fun SettingsScreen(
       }
     }
 
-    // 2.75 Wireless Display & Presentation
+    // 2.75 Cast View & External Display
     item {
-      SettingsSectionCard(title = "Wireless Display & Presentation") {
-        Text("Default External Display Mode", style = MaterialTheme.typography.labelLarge)
+      SettingsSectionCard(title = "Cast View & External Display") {
+        Text("Cast View Mode", style = MaterialTheme.typography.labelLarge)
         Text(
           text = settings.externalDisplayMode.subtitle,
           style = MaterialTheme.typography.bodySmall,
@@ -320,7 +320,7 @@ fun SettingsScreen(
         }
 
         Text(
-          text = "Preferred output resolution: ${ExternalDisplayEngine.DEFAULT_PREFERRED_WIDTH} × ${ExternalDisplayEngine.DEFAULT_PREFERRED_HEIGHT} (16:9 Full HD). Automatically adapts to receiver capabilities without distorting document aspect ratio.",
+          text = "Cast View activates automatically when an external display or app screen share (\"${ExternalDisplayEngine.APP_SCREEN_SHARING_STATUS_NAME}\") connects. Preferred output: ${ExternalDisplayEngine.DEFAULT_PREFERRED_WIDTH} × ${ExternalDisplayEngine.DEFAULT_PREFERRED_HEIGHT} (16:9 Full HD), adapting to receiver capabilities without stretching.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -481,7 +481,7 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-          text = "Greatnotes v1.0.0-prev2 • Offline-first local mode active (all notebooks, audio, and study data remain privately on your device).",
+          text = "Greatnotes v1.0.0-prev3 • Offline-first local mode active (all notebooks, audio, and study data remain privately on your device).",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

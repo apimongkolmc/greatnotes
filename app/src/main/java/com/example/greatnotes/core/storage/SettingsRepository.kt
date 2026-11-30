@@ -49,7 +49,7 @@ data class GreatnotesSettings(
   val pageNavigationDirection: PageNavigationDirection = PageNavigationDirection.HORIZONTAL,
   val laserFadeDurationMs: Long = 1200L,
   val laserColorArgb: Long = 0xFFEF4444L,
-  val externalDisplayMode: ExternalDisplayMode = ExternalDisplayMode.PRESENTATION,
+  val externalDisplayMode: ExternalDisplayMode = ExternalDisplayMode.DEFAULT,
 )
 
 class SettingsRepository(private val dataStore: DataStore<Preferences>) {
@@ -120,9 +120,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
       } ?: PageNavigationDirection.HORIZONTAL,
       laserFadeDurationMs = (prefs[Keys.LASER_FADE_DURATION_MS] ?: 1200L).coerceIn(400L, 3500L),
       laserColorArgb = prefs[Keys.LASER_COLOR_ARGB] ?: 0xFFEF4444L,
-      externalDisplayMode = prefs[Keys.EXTERNAL_DISPLAY_MODE]?.let {
-        runCatching { ExternalDisplayMode.valueOf(it) }.getOrNull()
-      } ?: ExternalDisplayMode.PRESENTATION,
+      externalDisplayMode = ExternalDisplayMode.fromStoredName(prefs[Keys.EXTERNAL_DISPLAY_MODE]),
     )
   }
 

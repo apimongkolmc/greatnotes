@@ -15,20 +15,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
-import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.PresentToAll
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Tv
-import androidx.compose.material.icons.rounded.ZoomIn
-import androidx.compose.material.icons.rounded.ZoomOut
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,12 +45,16 @@ import com.example.greatnotes.core.model.ExternalDisplayMode
 import kotlin.math.roundToInt
 
 /**
- * Material 3 Expressive sheet for Wireless Display & Presentation (Section 15).
+ * Material 3 Expressive sheet for Greatnotes Cast View.
  *
- * Allows switching between Presentation Mode (host device controls zoom/navigation/laser; external
- * display cannot independently zoom), Hide Toolbars Mode (clean page-only display with external
- * zoom controls), and Entire Screen Mirroring, while targeting 1920x1080 (Full HD, 16:9) whenever
- * supported by the connected receiver.
+ * Cast View activates automatically when a supported external display or app screen-sharing
+ * destination connects — there is no manual "Start Sharing" button.
+ *
+ * Supports external displays and screen sharing to another app (`Screen Sharing to other app`)
+ * using the same three Cast View modes:
+ * - Mode 1: Default (Hide toolbars, synchronized zoom & canvas position, live editing actions)
+ * - Mode 2: Locked (Lock shared-screen zoom to 100%, hide toolbars, live editing actions)
+ * - Mode 3: Duplicate (Mirror entire device screen including Greatnotes toolbars)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,12 +62,8 @@ fun ExternalDisplaySheet(
   displayState: ExternalDisplayManagerState,
   selectedMode: ExternalDisplayMode,
   onSelectMode: (ExternalDisplayMode) -> Unit,
-  onStartPresenting: (Int) -> Unit,
-  onStopPresenting: () -> Unit,
+  onSelectDestination: (Int) -> Unit,
   onRefreshDisplays: () -> Unit,
-  onZoomExternalOut: () -> Unit,
-  onZoomExternalIn: () -> Unit,
-  onResetExternalZoom: () -> Unit,
   onOpenSystemCastSettings: () -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -94,18 +88,18 @@ fun ExternalDisplaySheet(
           horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           Icon(
-            imageVector = if (displayState.isPresenting) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+            imageVector = if (displayState.isCastViewActive) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
           )
           Column {
             Text(
-              text = "Wireless Display & Presentation",
+              text = "Cast View",
               style = MaterialTheme.typography.titleLarge,
               fontWeight = FontWeight.Bold,
             )
             Text(
-              text = "Preferred output: ${ExternalDisplayEngine.DEFAULT_PREFERRED_WIDTH} × ${ExternalDisplayEngine.DEFAULT_PREFERRED_HEIGHT} (16:9 Full HD)",
+              text = "Activates automatically when a display or app screen share connects • ${ExternalDisplayEngine.DEFAULT_PREFERRED_WIDTH}×${ExternalDisplayEngine.DEFAULT_PREFERRED_HEIGHT} (16:9)",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -115,11 +109,11 @@ fun ExternalDisplaySheet(
           onClick = onRefreshDisplays,
           modifier = Modifier.testTag("external_display_refresh_button"),
         ) {
-          Icon(Icons.Rounded.Refresh, contentDescription = "Refresh external displays")
+          Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Cast View destinations")
         }
       }
 
-      // Live Connected External Displays
+      // Automatic Cast View Status Banner
       if (displayState.connectedDisplays.isEmpty()) {
         Surface(
           modifier = Modifier.fillMaxWidth(),
@@ -142,12 +136,12 @@ fun ExternalDisplaySheet(
               )
               Column(modifier = Modifier.weight(1f)) {
                 Text(
-                  text = "No external presentation display detected",
+                  text = "Waiting for sharing destination",
                   style = MaterialTheme.typography.titleSmall,
                   fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                  text = "Connect via Android Cast / Miracast Wireless Display, or plug in a USB-C HDMI/DisplayPort adapter if your device hardware supports video output.",
+                  text = "Cast View activates automatically as soon as you connect an external display (Miracast, Google Cast, or USB-C HDMI/DisplayPort) or start screen sharing to another app.",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -162,34 +156,33 @@ fun ExternalDisplaySheet(
             ) {
               Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.size(8.dp))
-              Text("Open Android Cast / Wireless Display Settings")
+              Text("Open Android Cast / Display Settings")
             }
           }
         }
       } else {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text(
-            text = "Connected External Displays",
+            text = "Active Cast View Destination",
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
           )
           displayState.connectedDisplays.forEach { display ->
-            val isActive = displayState.isPresenting && displayState.activeDisplayId == display.displayId
-            ConnectedDisplayCard(
+            val isActive = displayState.activeDisplay?.displayId == display.displayId
+            CastDestinationCard(
               display = display,
               isActive = isActive,
-              isEntireScreenMode = selectedMode == ExternalDisplayMode.ENTIRE_SCREEN,
-              onStart = { onStartPresenting(display.displayId) },
-              onStop = onStopPresenting,
+              activeMode = selectedMode,
+              onSelect = { onSelectDestination(display.displayId) },
             )
           }
         }
       }
 
-      // Output Mode Selection
+      // Cast View 3-Mode Selector (Default, Locked, Duplicate)
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-          text = "External Display Mode",
+          text = "Cast View Mode",
           style = MaterialTheme.typography.labelLarge,
           fontWeight = FontWeight.SemiBold,
         )
@@ -243,78 +236,6 @@ fun ExternalDisplaySheet(
         }
       }
 
-      // Independent External Zoom Controls (Available exclusively in Hide Toolbars Mode)
-      if (selectedMode == ExternalDisplayMode.HIDE_TOOLBARS) {
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(16.dp),
-          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "External Display Zoom",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-              )
-              Text(
-                text = "Independent zoom while toolbars stay hidden",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-              FilledTonalIconButton(
-                onClick = onZoomExternalOut,
-                modifier = Modifier.testTag("external_zoom_out_button"),
-              ) {
-                Icon(Icons.Rounded.ZoomOut, contentDescription = "Zoom out external display")
-              }
-              Text(
-                text = "${(displayState.externalZoomScale * 100f).roundToInt()}%",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 6.dp),
-              )
-              FilledTonalIconButton(
-                onClick = onZoomExternalIn,
-                modifier = Modifier.testTag("external_zoom_in_button"),
-              ) {
-                Icon(Icons.Rounded.ZoomIn, contentDescription = "Zoom in external display")
-              }
-              FilledTonalIconButton(
-                onClick = onResetExternalZoom,
-                modifier = Modifier.testTag("external_zoom_fit_button"),
-              ) {
-                Icon(Icons.Rounded.FitScreen, contentDescription = "Fit page on external display")
-              }
-            }
-          }
-        }
-      } else if (selectedMode == ExternalDisplayMode.PRESENTATION) {
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(14.dp),
-          color = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-          Text(
-            text = "Presentation Mode locks external zoom to your Android device. Pinch-zoom, page turns, and temporary Laser Pointer marks on this screen mirror cleanly onto the external display.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(12.dp),
-          )
-        }
-      }
-
       if (displayState.statusNote != null) {
         Surface(
           modifier = Modifier.fillMaxWidth(),
@@ -354,23 +275,28 @@ fun ExternalDisplaySheet(
               modifier = Modifier.size(18.dp),
             )
             Text(
-              text = "Display Compatibility & Resolution Notes",
+              text = "Cast View Behavior & Technology Notes",
               style = MaterialTheme.typography.labelLarge,
               fontWeight = FontWeight.SemiBold,
             )
           }
           Text(
-            text = "• Preferred default is 1920 × 1080 (16:9 Full HD). When a receiver does not support Full HD, Greatnotes adapts to the receiver's supported resolution while preserving document aspect ratio with zero stretching.",
+            text = "• Automatic Activation: Cast View starts automatically when an external display or app screen share is connected, and ends automatically when disconnected.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Text(
-            text = "• Miracast, Android Wireless Display & Wired USB-C (HDMI / DisplayPort Alt Mode where hardware supports it): Use Android's native secondary Presentation display for clean page-only output.",
+            text = "• Screen Sharing to Another App: Uses the same Cast View modes and displays status as \"${ExternalDisplayEngine.APP_SCREEN_SHARING_STATUS_NAME}\".",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Text(
-            text = "• Google Cast / Chromecast & Android System Screen Sharing: Connect via Android System Cast Settings. Dedicated Chromecast receiver apps use the separate Cast SDK and are not identical to Miracast.",
+            text = "• Resolution & Aspect Ratio: Targets 1920 × 1080 (16:9 Full HD) by default and adapts to the receiver's supported resolution while preserving document aspect ratio without stretching.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = "• Hardware & Protocol Differences: Miracast, Google Cast / Chromecast, Android screen sharing, and wired USB-C DisplayPort/HDMI use distinct Android display pipelines; USB-C video output requires hardware DisplayPort Alt Mode support.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -384,7 +310,7 @@ fun ExternalDisplaySheet(
         ) {
           Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.size(8.dp))
-          Text("Android Cast / Display Settings")
+          Text("Manage Connection in Android Cast Settings")
         }
       }
     }
@@ -392,15 +318,17 @@ fun ExternalDisplaySheet(
 }
 
 @Composable
-private fun ConnectedDisplayCard(
+private fun CastDestinationCard(
   display: ConnectedExternalDisplay,
   isActive: Boolean,
-  isEntireScreenMode: Boolean,
-  onStart: () -> Unit,
-  onStop: () -> Unit,
+  activeMode: ExternalDisplayMode,
+  onSelect: () -> Unit,
 ) {
   Surface(
-    modifier = Modifier.fillMaxWidth(),
+    onClick = onSelect,
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("cast_destination_card_${display.displayId}"),
     shape = RoundedCornerShape(18.dp),
     color = if (isActive) {
       MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
@@ -420,7 +348,7 @@ private fun ConnectedDisplayCard(
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       Icon(
-        imageVector = Icons.Rounded.Tv,
+        imageVector = if (display.isAppScreenSharing) Icons.Rounded.ScreenShare else Icons.Rounded.Tv,
         contentDescription = null,
         tint = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
       )
@@ -429,6 +357,7 @@ private fun ConnectedDisplayCard(
           text = display.name,
           style = MaterialTheme.typography.titleSmall,
           fontWeight = FontWeight.SemiBold,
+          modifier = Modifier.testTag("cast_destination_name_${display.displayId}"),
         )
         Text(
           text = "${display.widthPx} × ${display.heightPx} @ ${display.refreshRateHz.roundToInt()}Hz • ${
@@ -438,35 +367,18 @@ private fun ConnectedDisplayCard(
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-          text = display.connectionTypeLabel,
+          text = if (isActive) "Active • ${activeMode.displayName} Mode" else display.connectionTypeLabel,
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.primary,
         )
       }
 
       if (isActive) {
-        Button(
-          onClick = onStop,
-          colors = ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.colorScheme.error,
-            contentColor = MaterialTheme.colorScheme.onError,
-          ),
-          modifier = Modifier.testTag("external_display_stop_button"),
-        ) {
-          Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.size(4.dp))
-          Text("Stop")
-        }
-      } else {
-        Button(
-          onClick = onStart,
-          enabled = !isEntireScreenMode,
-          modifier = Modifier.testTag("external_display_start_button_${display.displayId}"),
-        ) {
-          Icon(Icons.Rounded.PresentToAll, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.size(4.dp))
-          Text(if (isEntireScreenMode) "Mirrored" else "Present")
-        }
+        Icon(
+          imageVector = Icons.Rounded.CheckCircle,
+          contentDescription = "Cast View active",
+          tint = MaterialTheme.colorScheme.primary,
+        )
       }
     }
   }

@@ -17,11 +17,17 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.example.greatnotes.core.handwriting.LaserTrailPoint
 import com.example.greatnotes.core.handwriting.LaserTrailPruner
+import com.example.greatnotes.core.handwriting.LassoMode
+import com.example.greatnotes.core.handwriting.SelectionState
 import com.example.greatnotes.core.model.CanvasRect
 import com.example.greatnotes.core.model.ExternalDisplayMode
+import com.example.greatnotes.core.model.InkStroke
 import com.example.greatnotes.core.model.PageContentPayload
 import com.example.greatnotes.core.model.PaperSize
 import com.example.greatnotes.core.model.PaperTemplateType
+import com.example.greatnotes.core.model.Point2D
+import com.example.greatnotes.core.model.ShapeObject
+import com.example.greatnotes.core.model.TapeStripObject
 import com.example.greatnotes.core.model.ViewportState
 import com.example.greatnotes.core.rendering.CanvasObjectRenderer
 import com.example.greatnotes.core.rendering.PaperTemplateRenderer
@@ -30,8 +36,27 @@ import java.io.File
 import kotlin.math.floor
 
 /**
- * Snapshot of the active document page pushed to an external presentation display.
- * Contains only document content and ephemeral laser marks — never toolbars or editing controls.
+ * Real-time transient editing state captured directly from [com.example.greatnotes.core.rendering.GreatnotesCanvasView]
+ * while the user is actively writing, drawing shapes, dragging study tape, erasing, or manipulating Lasso selections.
+ */
+data class LiveCanvasEditingOverlay(
+  val inProgressPayload: PageContentPayload? = null,
+  val wetInkStroke: InkStroke? = null,
+  val snappedShapePreview: ShapeObject? = null,
+  val previewTapeStrip: TapeStripObject? = null,
+  val isErasing: Boolean = false,
+  val eraserX: Float = -1000f,
+  val eraserY: Float = -1000f,
+  val eraserRadiusPt: Float = 16f,
+  val lassoMarqueePoints: List<Point2D> = emptyList(),
+  val lassoMode: LassoMode = LassoMode.FREEFORM,
+  val activeSelection: SelectionState = SelectionState(),
+)
+
+/**
+ * Snapshot of the active document page pushed to Cast View.
+ * Contains document content, live in-progress editing actions (wet ink, live erasing, lasso
+ * selection/marquee, object transforms), and ephemeral laser marks — never Greatnotes toolbars.
  */
 data class ExternalDisplayFrameSnapshot(
   val pageWidthPt: Float = PaperSize.A4.portraitWidthPt,
@@ -40,6 +65,7 @@ data class ExternalDisplayFrameSnapshot(
   val paperColorArgb: Long = GreatnotesPaperColors.WARM_IVORY,
   val isWhiteboard: Boolean = false,
   val payload: PageContentPayload = PageContentPayload(pageId = "", documentId = ""),
+  val liveEditingOverlay: LiveCanvasEditingOverlay = LiveCanvasEditingOverlay(),
   val backgroundBitmap: Bitmap? = null,
   val mediaBaseDir: File? = null,
   val hostViewport: ViewportState = ViewportState(),
@@ -50,12 +76,12 @@ data class ExternalDisplayFrameSnapshot(
 )
 
 /**
- * Native Android secondary-display Presentation window (android.app.Presentation).
+ * Native Android secondary-display Presentation window (android.app.Presentation) for Cast View.
  *
- * Renders ONLY clean page content (paper template / PDF + vector ink/shapes/objects + live
- * temporary laser pointer marks) onto connected Miracast, wired USB-C HDMI/DisplayPort, or
- * Android presentation displays. Attempts preferred 1920x1080 Full HD mode when supported by the
- * receiver and hides system UI where Android permits.
+ * Activates automatically when a supported destination is connected in Default or Locked mode.
+ * Renders clean page content + live in-progress editing actions (wet pen/pencil/highlighter strokes,
+ * live erasing, lasso marquee & selection transforms) + temporary Laser Pointer marks.
+ * Attempts preferred 1920x1080 Full HD (16:9) mode when supported by the receiver.
  */
 class GreatnotesPresentationDialog(
   outerContext: Context,
@@ -68,7 +94,6 @@ class GreatnotesPresentationDialog(
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
 
-    // Request preferred 1920x1080 Full HD display mode when supported by the connected receiver
     window?.let { win ->
       if (preferredDisplayModeId != null) {
         val attrs = win.attributes
@@ -94,21 +119,18 @@ class GreatnotesPresentationDialog(
   fun updateContent(
     snapshot: ExternalDisplayFrameSnapshot,
     mode: ExternalDisplayMode,
-    externalZoomScale: Float,
   ) {
-    pageCanvasView.updateFrame(snapshot, mode, externalZoomScale)
+    pageCanvasView.updateFrame(snapshot, mode)
   }
 }
 
 /**
- * Clean, chrome-free Canvas View rendered on the external presentation display.
- * No Greatnotes toolbars, editing handles, or navigation controls are drawn here.
+ * Clean, toolbar-free Canvas View rendered on the Cast View destination in Default & Locked modes.
  */
 private class ExternalPageCanvasView(context: Context) : View(context) {
 
   private var frame: ExternalDisplayFrameSnapshot = ExternalDisplayFrameSnapshot()
-  private var displayMode: ExternalDisplayMode = ExternalDisplayMode.PRESENTATION
-  private var externalZoomScale: Float = 1.0f
+  private var displayMode: ExternalDisplayMode = ExternalDisplayMode.DEFAULT
 
   private val matteSurroundColor = Color.parseColor("#111318")
   private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -116,6 +138,15 @@ private class ExternalPageCanvasView(context: Context) : View(context) {
     color = Color.argb(95, 0, 0, 0)
   }
   private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+  private val eraserCursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    color = Color.parseColor("#1F4DD8")
+    strokeWidth = 1.6f
+  }
+  private val eraserCursorFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.FILL
+    color = Color.argb(34, 31, 77, 216)
+  }
   private val laserGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.STROKE
     strokeCap = Paint.Cap.ROUND
@@ -129,15 +160,14 @@ private class ExternalPageCanvasView(context: Context) : View(context) {
   private val laserDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.FILL
   }
+  private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
   fun updateFrame(
     snapshot: ExternalDisplayFrameSnapshot,
     mode: ExternalDisplayMode,
-    zoomScale: Float,
   ) {
     frame = snapshot
     displayMode = mode
-    externalZoomScale = zoomScale
     invalidate()
   }
 
@@ -154,9 +184,10 @@ private class ExternalPageCanvasView(context: Context) : View(context) {
       hostViewport = frame.hostViewport,
       hostCanvasWidthPx = frame.hostCanvasWidthPx,
       hostCanvasHeightPx = frame.hostCanvasHeightPx,
-      externalZoomScale = externalZoomScale,
       isWhiteboard = frame.isWhiteboard,
     )
+
+    val effectivePayload = frame.liveEditingOverlay.inProgressPayload ?: frame.payload
 
     if (frame.isWhiteboard) {
       canvas.drawColor(frame.paperColorArgb.toInt())
@@ -173,23 +204,22 @@ private class ExternalPageCanvasView(context: Context) : View(context) {
       drawInfiniteBackground(canvas, visibleBounds, transform.scale)
       CanvasObjectRenderer.drawPageObjects(
         canvas = canvas,
-        payload = frame.payload,
+        payload = effectivePayload,
         mediaBaseDir = frame.mediaBaseDir,
         visibleWorldBounds = visibleBounds,
       )
+      drawLiveEditingOverlay(canvas, transform.scale)
       drawLaserOverlay(canvas, transform.scale)
       canvas.restore()
       return
     }
 
-    // Matte dark presentation surround preserves focus and avoids distorting page aspect ratio
     canvas.drawColor(matteSurroundColor)
 
     canvas.save()
     canvas.translate(transform.offsetX, transform.offsetY)
     canvas.scale(transform.scale, transform.scale)
 
-    // Subtle elevation shadow under the document sheet
     canvas.drawRoundRect(
       4f,
       6f,
@@ -203,7 +233,6 @@ private class ExternalPageCanvasView(context: Context) : View(context) {
     canvas.save()
     canvas.clipRect(0f, 0f, frame.pageWidthPt, frame.pageHeightPt)
 
-    // Layer 0: Underlying PDF / Custom Template Bitmap OR Procedural Vector Paper
     val bgBmp = frame.backgroundBitmap
     if (bgBmp != null && !bgBmp.isRecycled) {
       canvas.drawColor(Color.WHITE)
@@ -223,19 +252,60 @@ private class ExternalPageCanvasView(context: Context) : View(context) {
       )
     }
 
-    // Layer 1: Vector-sharp document objects (handwriting, shapes, images, text, hyperlinks, study tape)
     CanvasObjectRenderer.drawPageObjects(
       canvas = canvas,
-      payload = frame.payload,
+      payload = effectivePayload,
       mediaBaseDir = frame.mediaBaseDir,
+      pageWidthPt = frame.pageWidthPt,
+      pageHeightPt = frame.pageHeightPt,
     )
+
+    // Active wet-ink stroke, snapped shape preview, or live study tape drag inside page bounds
+    val overlay = frame.liveEditingOverlay
+    when {
+      overlay.snappedShapePreview != null -> CanvasObjectRenderer.drawShape(canvas, overlay.snappedShapePreview)
+      overlay.previewTapeStrip != null -> CanvasObjectRenderer.drawTapeStrip(canvas, overlay.previewTapeStrip)
+      overlay.wetInkStroke != null -> CanvasObjectRenderer.drawInkStroke(canvas, overlay.wetInkStroke)
+    }
 
     canvas.restore()
 
-    // Layer 2: Ephemeral Laser Pointer trail visible on external display (never saved)
+    // Live Lasso marquee, selection bounding box & handles, and live eraser cursor
+    drawLiveInteractiveOverlays(canvas, transform.scale)
+
+    // Ephemeral Laser Pointer trail visible in Cast View
     drawLaserOverlay(canvas, transform.scale)
 
     canvas.restore()
+  }
+
+  private fun drawLiveEditingOverlay(canvas: Canvas, vpScale: Float) {
+    val overlay = frame.liveEditingOverlay
+    when {
+      overlay.snappedShapePreview != null -> CanvasObjectRenderer.drawShape(canvas, overlay.snappedShapePreview)
+      overlay.previewTapeStrip != null -> CanvasObjectRenderer.drawTapeStrip(canvas, overlay.previewTapeStrip)
+      overlay.wetInkStroke != null -> CanvasObjectRenderer.drawInkStroke(canvas, overlay.wetInkStroke)
+    }
+    drawLiveInteractiveOverlays(canvas, vpScale)
+  }
+
+  private fun drawLiveInteractiveOverlays(canvas: Canvas, vpScale: Float) {
+    val overlay = frame.liveEditingOverlay
+    if (overlay.lassoMarqueePoints.size >= 2) {
+      CanvasObjectRenderer.drawLassoMarquee(
+        canvas = canvas,
+        points = overlay.lassoMarqueePoints,
+        isRectangle = overlay.lassoMode == LassoMode.RECTANGLE,
+        viewportScale = vpScale,
+      )
+    }
+    if (!overlay.activeSelection.isEmpty) {
+      CanvasObjectRenderer.drawSelectionOverlay(canvas, overlay.activeSelection, vpScale)
+    }
+    if (overlay.isErasing) {
+      canvas.drawCircle(overlay.eraserX, overlay.eraserY, overlay.eraserRadiusPt, eraserCursorFillPaint)
+      canvas.drawCircle(overlay.eraserX, overlay.eraserY, overlay.eraserRadiusPt, eraserCursorPaint)
+    }
   }
 
   private fun drawInfiniteBackground(canvas: Canvas, bounds: CanvasRect, scale: Float) {
@@ -248,10 +318,10 @@ private class ExternalPageCanvasView(context: Context) : View(context) {
     val startY = floor(bounds.top / step) * step
     val isDarkPaper = Color.red(frame.paperColorArgb.toInt()) < 90
     val lineColor = if (isDarkPaper) Color.argb(42, 226, 232, 240) else Color.argb(40, 72, 85, 112)
-    val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = lineColor
-      strokeWidth = (1f / scale).coerceIn(0.6f, 3.2f)
-    }
+    gridPaint.reset()
+    gridPaint.isAntiAlias = true
+    gridPaint.color = lineColor
+    gridPaint.strokeWidth = (1f / scale).coerceIn(0.6f, 3.2f)
 
     when (frame.templateId) {
       PaperTemplateType.GRID.id, PaperTemplateType.SMALL_GRID.id, PaperTemplateType.GRAPH_ENGINEERING.id -> {
@@ -336,7 +406,6 @@ private class ExternalPageCanvasView(context: Context) : View(context) {
       canvas.drawCircle(head.pageX, head.pageY, dotRadius * 0.45f, laserDotPaint)
     }
 
-    // Continue smooth fade-out animation until all laser points expire
     postInvalidateOnAnimation()
   }
 }

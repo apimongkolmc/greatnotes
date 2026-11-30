@@ -38,21 +38,36 @@ enum class ContextualBottomBarMode {
 }
 
 /**
- * Supported external wireless/wired display output modes.
+ * Supported Cast View output modes for external displays and screen sharing to another app.
+ *
+ * - Mode 1: [DEFAULT] — Hide Greatnotes toolbars, support synchronized zooming & canvas position
+ *   with the host device, and render live in-progress editing actions.
+ * - Mode 2: [LOCKED] — Lock shared-screen zoom to 100%, hide Greatnotes toolbars, keep the
+ *   Android device as the control device, and continue displaying live editing actions.
+ * - Mode 3: [DUPLICATE] — Mirror the entire device screen including Greatnotes toolbars and UI.
  */
 enum class ExternalDisplayMode(val displayName: String, val subtitle: String) {
-  HIDE_TOOLBARS(
-    displayName = "Hide Toolbars",
-    subtitle = "External display shows only clean page content with independent zoom support.",
+  DEFAULT(
+    displayName = "Default",
+    subtitle = "Hide toolbars, synchronize zoom & canvas position with this device, and show live editing actions.",
   ),
-  PRESENTATION(
-    displayName = "Presentation",
-    subtitle = "External display mirrors only the active page locked to your Android device controls.",
+  LOCKED(
+    displayName = "Locked",
+    subtitle = "Lock shared-screen zoom to 100%, hide toolbars, and continue displaying live editing actions.",
   ),
-  ENTIRE_SCREEN(
-    displayName = "Entire Screen",
-    subtitle = "Mirrors the complete Greatnotes workspace including toolbars and controls.",
-  ),
+  DUPLICATE(
+    displayName = "Duplicate",
+    subtitle = "Mirror the entire device screen including Greatnotes toolbars and interface.",
+  );
+
+  companion object {
+    fun fromStoredName(raw: String?): ExternalDisplayMode = when (raw) {
+      "DEFAULT", "PRESENTATION" -> DEFAULT
+      "LOCKED", "HIDE_TOOLBARS" -> LOCKED
+      "DUPLICATE", "ENTIRE_SCREEN" -> DUPLICATE
+      else -> DEFAULT
+    }
+  }
 }
 
 /**

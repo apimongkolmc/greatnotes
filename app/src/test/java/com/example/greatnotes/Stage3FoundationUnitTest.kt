@@ -85,6 +85,6 @@ class Stage3FoundationUnitTest {
     assertFalse(defaults.toolbarCollapsed)
     assertEquals(PageNavigationDirection.HORIZONTAL, defaults.pageNavigationDirection)
     assertEquals(1200L, defaults.laserFadeDurationMs)
-    assertEquals(ExternalDisplayMode.PRESENTATION, defaults.externalDisplayMode)
+    assertEquals(ExternalDisplayMode.DEFAULT, defaults.externalDisplayMode)
   }
 }

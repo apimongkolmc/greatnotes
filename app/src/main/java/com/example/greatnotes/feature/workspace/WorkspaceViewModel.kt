@@ -198,6 +198,7 @@ class WorkspaceViewModel(
   private var audioObserverJob: Job? = null
   private var contextualBarHideJob: Job? = null
   private var pendingJumpPageId: String? = null
+  private var isCreatingPageFromEdgeDrag: Boolean = false
 
   init {
     viewModelScope.launch {
@@ -382,27 +383,54 @@ class WorkspaceViewModel(
     }
   }
 
-  fun selectPage(index: Int, revealContextualBar: Boolean = true) {
+  fun selectPage(
+    index: Int,
+    revealContextualBar: Boolean = true,
+    viewportOverride: ViewportState? = null,
+  ) {
     val pages = _uiState.value.pages
     if (index !in pages.indices) return
+    val targetPage = pages[index]
     val prevPage = _uiState.value.activePage
     if (revealContextualBar) {
       triggerPageNavBar()
     }
-    viewModelScope.launch {
-      if (prevPage != null) autoSaveCoordinator.flushPage(prevPage.id)
-      _uiState.update { state ->
-        state.copy(
-          activePageIndex = index,
-          selection = SelectionState(),
-          liveLaserTrail = emptyList(),
-          openTabs = state.openTabs.map { tab ->
-            if (tab.documentId == state.activeDocumentId) tab.copy(activePageIndex = index) else tab
-          },
-        )
-      }
-      loadPagePayloadAndBackground(pages[index])
+    val cachedTargetPayload = loadedPagePayloads[targetPage.id]
+      ?: _uiState.value.pageThumbnailPayloads[targetPage.id]
+    val cachedTargetBg = _uiState.value.pageThumbnailBackgrounds[targetPage.id]
+
+    _uiState.update { state ->
+      val nextViewport = viewportOverride ?: state.viewport
+      state.copy(
+        activePageIndex = index,
+        activePageContent = cachedTargetPayload ?: state.activePageContent,
+        activePageBackgroundBitmap = if (cachedTargetPayload != null) cachedTargetBg else state.activePageBackgroundBitmap,
+        viewport = nextViewport,
+        selection = SelectionState(),
+        liveLaserTrail = emptyList(),
+        openTabs = state.openTabs.map { tab ->
+          if (tab.documentId == state.activeDocumentId) {
+            tab.copy(activePageIndex = index, viewport = nextViewport)
+          } else tab
+        },
+      )
     }
+
+    viewModelScope.launch {
+      if (prevPage != null && prevPage.id != targetPage.id) {
+        autoSaveCoordinator.flushPage(prevPage.id)
+      }
+      loadPagePayloadAndBackground(targetPage)
+      preloadAdjacentPages(index)
+    }
+  }
+
+  fun onContinuousPageChanged(targetIndex: Int, syncedViewport: ViewportState) {
+    selectPage(
+      index = targetIndex,
+      revealContextualBar = true,
+      viewportOverride = syncedViewport,
+    )
   }
 
   fun navigatePageByDelta(delta: Int) {
@@ -489,14 +517,25 @@ class WorkspaceViewModel(
 
   fun createPageFromEdgeDrag(direction: EdgeDragDirection) {
     if (direction == EdgeDragDirection.NONE) return
-    val docId = _uiState.value.activeDocumentId ?: return
-    val insertIdx = (_uiState.value.activePageIndex + 1).coerceAtMost(_uiState.value.pages.size)
+    if (isCreatingPageFromEdgeDrag) return
+    val state = _uiState.value
+    val docId = state.activeDocumentId ?: return
+    // Strictly only allow edge-drag page creation when on the document's final page boundary
+    if (state.isReadOnly || state.pages.isEmpty() || state.activePageIndex != state.pages.lastIndex) {
+      return
+    }
+    val insertIdx = state.pages.size
+    isCreatingPageFromEdgeDrag = true
     viewModelScope.launch {
-      autoSaveCoordinator.flushAll()
-      val newPage = repository.addPageToDocument(docId, insertIdx, null, null) ?: return@launch
-      selectPage(newPage.pageIndex, revealContextualBar = true)
-      val directionLabel = if (direction == EdgeDragDirection.RIGHT) "to the right" else "below"
-      showMessage("Created page ${newPage.pageIndex + 1} $directionLabel")
+      try {
+        autoSaveCoordinator.flushAll()
+        val newPage = repository.addPageToDocument(docId, insertIdx, null, null) ?: return@launch
+        selectPage(newPage.pageIndex, revealContextualBar = true)
+        val directionLabel = if (direction == EdgeDragDirection.RIGHT) "to the right" else "below"
+        showMessage("Created page ${newPage.pageIndex + 1} $directionLabel")
+      } finally {
+        isCreatingPageFromEdgeDrag = false
+      }
     }
   }
   // endregion
@@ -1430,6 +1469,7 @@ class WorkspaceViewModel(
           if (_uiState.value.activePageContent?.pageId != page.id) {
             loadPagePayloadAndBackground(page)
           }
+          preloadAdjacentPages(safeIndex)
         }
       }
     }
@@ -1662,6 +1702,51 @@ class WorkspaceViewModel(
       )
     }
     loadBackgroundBitmapForPage(page)
+  }
+
+  private suspend fun preloadAdjacentPages(centerIndex: Int) {
+    val pages = _uiState.value.pages
+    if (pages.size <= 1) return
+    val neighborIndices = listOf(centerIndex - 1, centerIndex + 1).filter { it in pages.indices }
+    if (neighborIndices.isEmpty()) return
+
+    val sourcePdf = featureRepository.resolveSourcePdfFile(_uiState.value.activeDocument)
+    val updatedPayloads = _uiState.value.pageThumbnailPayloads.toMutableMap()
+    val updatedBgs = _uiState.value.pageThumbnailBackgrounds.toMutableMap()
+    var changed = false
+
+    for (idx in neighborIndices) {
+      val neighborPage = pages.getOrNull(idx) ?: continue
+      if (!updatedPayloads.containsKey(neighborPage.id)) {
+        val cached = loadedPagePayloads[neighborPage.id]
+        if (cached != null) {
+          updatedPayloads[neighborPage.id] = cached
+          changed = true
+        } else {
+          repository.readPageContent(neighborPage).onSuccess { payload ->
+            putCachedPayload(payload)
+            updatedPayloads[neighborPage.id] = payload
+            changed = true
+          }
+        }
+      }
+      if (!updatedBgs.containsKey(neighborPage.id)) {
+        val bg = resolvePageBackground(neighborPage, sourcePdf, scale = 1.25f)
+        if (bg != null) {
+          updatedBgs[neighborPage.id] = bg
+          changed = true
+        }
+      }
+    }
+
+    if (changed) {
+      _uiState.update { state ->
+        state.copy(
+          pageThumbnailPayloads = updatedPayloads,
+          pageThumbnailBackgrounds = updatedBgs,
+        )
+      }
+    }
   }
 
   private suspend fun loadBackgroundBitmapForPage(page: PageEntity) {

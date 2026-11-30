@@ -22,11 +22,13 @@ data class DisplayModeCandidate(
 }
 
 /**
- * Snapshot of a live connected external presentation display.
+ * Snapshot of a live connected Cast View destination (external presentation display or
+ * virtual display for screen sharing to another app).
  */
 data class ConnectedExternalDisplay(
   val displayId: Int,
   val name: String,
+  val rawDeviceName: String,
   val widthPx: Int,
   val heightPx: Int,
   val refreshRateHz: Float,
@@ -34,10 +36,11 @@ data class ConnectedExternalDisplay(
   val preferredModeId: Int?,
   val aspectRatio: Float,
   val connectionTypeLabel: String,
+  val isAppScreenSharing: Boolean,
 )
 
 /**
- * Pure-Kotlin transform output for rendering a document page on an external display
+ * Pure-Kotlin transform output for rendering a document page in Cast View
  * without stretching or distorting document proportions.
  */
 data class ExternalDisplayViewportResult(
@@ -46,25 +49,30 @@ data class ExternalDisplayViewportResult(
   val offsetY: Float,
   val baseFitScale: Float,
   val effectiveZoomMultiplier: Float,
-  val isZoomLockedToHost: Boolean,
+  val isZoomSynchronizedWithHost: Boolean,
+  val isLockedTo100Percent: Boolean,
   val aspectRatioPreserved: Boolean = true,
 )
 
 /**
  * Pure-Kotlin resolution negotiation and aspect-ratio-preserving layout engine
- * for Wireless Display & Presentation (Section 15).
+ * for Greatnotes Cast View.
  *
- * Preferred default external-display resolution: 1920 x 1080 (Full HD, 16:9).
- * Gracefully adapts to the receiver's actual supported resolution whenever Full HD is unavailable.
+ * - Preferred default external-display resolution: 1920 x 1080 (Full HD, 16:9).
+ * - Gracefully adapts to the receiver's actual supported resolution whenever Full HD is unavailable.
+ * - Mode 1 ([ExternalDisplayMode.DEFAULT]): Hides toolbars, synchronizes zoom and canvas position
+ *   with the tablet/host device, and shows live editing actions.
+ * - Mode 2 ([ExternalDisplayMode.LOCKED]): Locks shared-screen zoom to 100%, hides toolbars,
+ *   keeps tablet as control device, and shows live editing actions.
+ * - Mode 3 ([ExternalDisplayMode.DUPLICATE]): Mirrors the entire device screen including toolbars.
  */
 object ExternalDisplayEngine {
 
   const val DEFAULT_PREFERRED_WIDTH: Int = 1920
   const val DEFAULT_PREFERRED_HEIGHT: Int = 1080
   const val DEFAULT_ASPECT_RATIO: Float = 16f / 9f
-  const val MIN_EXTERNAL_ZOOM: Float = 0.5f
-  const val MAX_EXTERNAL_ZOOM: Float = 4.0f
   const val DEFAULT_MARGIN_FRACTION: Float = 0.03f
+  const val APP_SCREEN_SHARING_STATUS_NAME: String = "Screen Sharing to other app"
 
   /**
    * Selects the best supported receiver display mode:
@@ -109,12 +117,11 @@ object ExternalDisplayEngine {
 
   /**
    * Computes a uniform-scale (zero-stretch) canvas transform for rendering a page
-   * or infinite whiteboard on an external display.
+   * or infinite whiteboard in Cast View.
    *
-   * - [ExternalDisplayMode.PRESENTATION]: External display cannot independently zoom;
-   *   Android host device controls zoom & focal panning.
-   * - [ExternalDisplayMode.HIDE_TOOLBARS]: External display shows only clean page content
-   *   and supports independent external zoom scaling.
+   * - [ExternalDisplayMode.DEFAULT]: Synchronized zooming and canvas position with the host tablet.
+   * - [ExternalDisplayMode.LOCKED]: Shared-screen zoom locked to exactly 100% (1.0x fit), centered cleanly.
+   * - [ExternalDisplayMode.DUPLICATE]: Mirrors entire screen (no separate presentation transform needed).
    */
   fun computePageTransform(
     displayWidthPx: Float,
@@ -125,7 +132,6 @@ object ExternalDisplayEngine {
     hostViewport: ViewportState,
     hostCanvasWidthPx: Float,
     hostCanvasHeightPx: Float,
-    externalZoomScale: Float = 1.0f,
     isWhiteboard: Boolean = false,
   ): ExternalDisplayViewportResult {
     val safeDisplayW = displayWidthPx.coerceAtLeast(1f)
@@ -141,7 +147,6 @@ object ExternalDisplayEngine {
         hostViewport = hostViewport,
         hostCanvasWidthPx = hostCanvasWidthPx,
         hostCanvasHeightPx = hostCanvasHeightPx,
-        externalZoomScale = externalZoomScale,
       )
     }
 
@@ -151,18 +156,18 @@ object ExternalDisplayEngine {
     val baseFitScale = min(availW / safePageW, availH / safePageH)
 
     return when (mode) {
-      ExternalDisplayMode.PRESENTATION -> {
-        // Host device controls zoom & pan; external display cannot independently zoom.
+      ExternalDisplayMode.DEFAULT -> {
+        // Mode 1 (Default): Synchronized zooming and canvas position with the tablet/host device.
         val hostFitScale = computeHostFitScale(hostCanvasWidthPx, hostCanvasHeightPx, safePageW, safePageH)
         val rawHostZoom = if (hostFitScale > 0f && hostViewport.scale > 0f) {
           hostViewport.scale / hostFitScale
         } else {
           1.0f
         }
-        val effectiveMultiplier = rawHostZoom.coerceIn(0.6f, 5.0f)
+        val effectiveMultiplier = rawHostZoom.coerceIn(0.35f, 6.0f)
         val scale = baseFitScale * effectiveMultiplier
 
-        // Project the host device's viewport center into page coordinates so presenter panning mirrors cleanly
+        // Project the host device's viewport center into page coordinates so pan & zoom synchronize seamlessly
         val focalPageX = if (hostCanvasWidthPx > 0f && hostViewport.scale > 0f) {
           ((hostCanvasWidthPx * 0.5f) - hostViewport.offsetX) / hostViewport.scale
         } else {
@@ -174,19 +179,8 @@ object ExternalDisplayEngine {
           safePageH * 0.5f
         }
 
-        val clampedFocalX = if (effectiveMultiplier <= 1.03f) {
-          safePageW * 0.5f
-        } else {
-          focalPageX.coerceIn(0f, safePageW)
-        }
-        val clampedFocalY = if (effectiveMultiplier <= 1.03f) {
-          safePageH * 0.5f
-        } else {
-          focalPageY.coerceIn(0f, safePageH)
-        }
-
-        val offsetX = (safeDisplayW * 0.5f) - (clampedFocalX * scale)
-        val offsetY = (safeDisplayH * 0.5f) - (clampedFocalY * scale)
+        val offsetX = (safeDisplayW * 0.5f) - (focalPageX * scale)
+        val offsetY = (safeDisplayH * 0.5f) - (focalPageY * scale)
 
         ExternalDisplayViewportResult(
           scale = scale,
@@ -194,17 +188,17 @@ object ExternalDisplayEngine {
           offsetY = offsetY,
           baseFitScale = baseFitScale,
           effectiveZoomMultiplier = effectiveMultiplier,
-          isZoomLockedToHost = true,
+          isZoomSynchronizedWithHost = true,
+          isLockedTo100Percent = false,
           aspectRatioPreserved = true,
         )
       }
 
-      ExternalDisplayMode.HIDE_TOOLBARS,
-      ExternalDisplayMode.ENTIRE_SCREEN,
+      ExternalDisplayMode.LOCKED,
+      ExternalDisplayMode.DUPLICATE,
       -> {
-        // Hide Toolbars supports independent external display zoom centered on the document page
-        val clampedZoom = externalZoomScale.coerceIn(MIN_EXTERNAL_ZOOM, MAX_EXTERNAL_ZOOM)
-        val scale = baseFitScale * clampedZoom
+        // Mode 2 (Locked): Lock shared-screen zoom to exactly 100% (1.0x full-page fit), centered without stretching.
+        val scale = baseFitScale
         val renderedW = safePageW * scale
         val renderedH = safePageH * scale
         val offsetX = (safeDisplayW - renderedW) * 0.5f
@@ -215,8 +209,9 @@ object ExternalDisplayEngine {
           offsetX = offsetX,
           offsetY = offsetY,
           baseFitScale = baseFitScale,
-          effectiveZoomMultiplier = clampedZoom,
-          isZoomLockedToHost = false,
+          effectiveZoomMultiplier = 1.0f,
+          isZoomSynchronizedWithHost = false,
+          isLockedTo100Percent = true,
           aspectRatioPreserved = true,
         )
       }
@@ -230,7 +225,6 @@ object ExternalDisplayEngine {
     hostViewport: ViewportState,
     hostCanvasWidthPx: Float,
     hostCanvasHeightPx: Float,
-    externalZoomScale: Float,
   ): ExternalDisplayViewportResult {
     val hostW = hostCanvasWidthPx.coerceAtLeast(1f)
     val hostH = hostCanvasHeightPx.coerceAtLeast(1f)
@@ -239,17 +233,18 @@ object ExternalDisplayEngine {
     val focalWorldX = ((hostW * 0.5f) - hostViewport.offsetX) / hostScale
     val focalWorldY = ((hostH * 0.5f) - hostViewport.offsetY) / hostScale
 
-    val isLocked = mode == ExternalDisplayMode.PRESENTATION
-    val multiplier = if (isLocked) 1.0f else externalZoomScale.coerceIn(MIN_EXTERNAL_ZOOM, MAX_EXTERNAL_ZOOM)
-    val finalScale = (hostScale * baseFitScale * multiplier).coerceIn(0.15f, 6.0f)
+    val isLocked = mode == ExternalDisplayMode.LOCKED
+    val effectiveMultiplier = if (isLocked) 1.0f else hostScale
+    val finalScale = (baseFitScale * effectiveMultiplier).coerceIn(0.15f, 6.0f)
 
     return ExternalDisplayViewportResult(
       scale = finalScale,
       offsetX = (displayWidthPx * 0.5f) - (focalWorldX * finalScale),
       offsetY = (displayHeightPx * 0.5f) - (focalWorldY * finalScale),
       baseFitScale = baseFitScale,
-      effectiveZoomMultiplier = multiplier,
-      isZoomLockedToHost = isLocked,
+      effectiveZoomMultiplier = if (isLocked) 1.0f else hostScale,
+      isZoomSynchronizedWithHost = !isLocked,
+      isLockedTo100Percent = isLocked,
       aspectRatioPreserved = true,
     )
   }
@@ -268,19 +263,70 @@ object ExternalDisplayEngine {
   }
 
   /**
+   * Determines whether a connected presentation/virtual display represents screen sharing
+   * to another app (e.g. MediaProjection / virtual screen-share surface).
+   */
+  fun isAppScreenShareDestination(
+    rawDisplayName: String,
+    ownerPackageName: String? = null,
+  ): Boolean {
+    if (!ownerPackageName.isNullOrBlank()) return true
+    val lower = rawDisplayName.lowercase()
+    // Hardware/TV receivers (HDMI, DisplayPort, Miracast, Chromecast) are external displays;
+    // virtual/app capture surfaces are screen-sharing to another app.
+    if (lower.contains("hdmi") || lower.contains("displayport") || lower.contains("miracast") ||
+      lower.contains("chromecast") || lower.contains("google cast") || lower.contains("smart view")
+    ) {
+      return false
+    }
+    return lower.contains("screen") ||
+      lower.contains("share") ||
+      lower.contains("virtual") ||
+      lower.contains("projection") ||
+      lower.contains("capture") ||
+      lower.contains("meet") ||
+      lower.contains("zoom") ||
+      lower.contains("teams") ||
+      lower.contains("discord") ||
+      lower.contains("webex") ||
+      lower.contains("recorder")
+  }
+
+  /**
+   * Formats the display status name shown in Cast View:
+   * When sharing to another app, returns exact string `"Screen Sharing to other app"`.
+   * Otherwise returns the external display's name.
+   */
+  fun formatDestinationDisplayName(
+    rawDisplayName: String,
+    isAppScreenSharing: Boolean,
+    displayId: Int = 1,
+  ): String {
+    if (isAppScreenSharing) {
+      return APP_SCREEN_SHARING_STATUS_NAME
+    }
+    return rawDisplayName.trim().ifEmpty { "External Display #$displayId" }
+  }
+
+  /**
    * Produces an honest, user-readable connection label based on Android display metadata.
    */
-  fun classifyConnectionType(displayName: String, isWifiOrVirtual: Boolean): String {
+  fun classifyConnectionType(
+    displayName: String,
+    isAppScreenSharing: Boolean,
+  ): String {
+    if (isAppScreenSharing) {
+      return APP_SCREEN_SHARING_STATUS_NAME
+    }
     val lower = displayName.lowercase()
     return when {
       lower.contains("miracast") || lower.contains("wfd") || lower.contains("smart view") ->
-        "Miracast / Wireless Display"
+        "Miracast Wireless Display"
       lower.contains("chromecast") || lower.contains("google cast") || lower.contains("cast") ->
         "Google Cast / Wireless Display"
       lower.contains("hdmi") || lower.contains("displayport") || lower.contains("usb") ->
         "Wired USB-C / HDMI Display"
-      lower.contains("wifi") || isWifiOrVirtual -> "Android Screen Sharing / Virtual Display"
-      else -> "External Presentation Display"
+      else -> "External Display"
     }
   }
 }

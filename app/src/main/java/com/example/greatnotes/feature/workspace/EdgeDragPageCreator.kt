@@ -56,7 +56,7 @@ import kotlin.math.abs
  * - Drag DOWN -> create page below
  */
 object EdgeDragMath {
-  const val DEFAULT_THRESHOLD_DP = 76f
+  const val DEFAULT_THRESHOLD_DP = 88f
 
   fun computeProgress(dragPx: Float, thresholdPx: Float): Float {
     if (thresholdPx <= 0f) return 0f
@@ -64,13 +64,25 @@ object EdgeDragMath {
   }
 
   fun shouldCommit(progress: Float): Boolean = progress >= 1.0f
+
+  fun canCreatePageAtBoundary(
+    activePageIndex: Int,
+    totalPageCount: Int,
+    isReadOnly: Boolean = false,
+    isInfiniteCanvas: Boolean = false,
+  ): Boolean {
+    if (isReadOnly || isInfiniteCanvas || totalPageCount <= 0) return false
+    return activePageIndex == totalPageCount - 1
+  }
 }
 
 /**
- * Subtle Right-edge and Bottom-edge drag handles allowing one-gesture page creation without
- * interfering with canvas writing, lasso, erasing, or zooming.
- * - Dragging on the right edge (drag RIGHT or pull across) previews & creates a page to the right.
- * - Dragging on the bottom edge (drag DOWN or pull across) previews & creates a page below.
+ * Subtle Right-edge and Bottom-edge drag handles allowing one-gesture page creation at the
+ * document's final boundary without interfering with canvas writing, scrolling between existing
+ * pages, lasso, erasing, or zooming.
+ * - Only active when on the final page of the document (`isAtDocumentEndBoundary == true`).
+ * - Dragging on the right edge previews & creates a page to the right.
+ * - Dragging on the bottom edge previews & creates a page below.
  */
 @Composable
 fun BoxScope.EdgeDragPageHandles(
@@ -79,37 +91,47 @@ fun BoxScope.EdgeDragPageHandles(
   onCommitCreate: (EdgeDragDirection) -> Unit,
 ) {
   if (!enabled) return
-  val thresholdPx = with(LocalDensity.current) { EdgeDragMath.DEFAULT_THRESHOLD_DP.dp.toPx() }
+  val density = LocalDensity.current
+  val thresholdPx = with(density) { EdgeDragMath.DEFAULT_THRESHOLD_DP.dp.toPx() }
+  val deadZonePx = with(density) { 14.dp.toPx() }
 
-  // Right-edge drag zone -> Create page to the right
+  // Right-edge drag zone -> Create page to the right (only on final page)
   var rightDragAccum by remember { mutableFloatStateOf(0f) }
+  var rightCommittedInGesture by remember { androidx.compose.runtime.mutableStateOf(false) }
   Box(
     contentAlignment = Alignment.CenterEnd,
     modifier = Modifier
       .align(Alignment.CenterEnd)
-      .width(28.dp)
-      .height(140.dp)
+      .width(24.dp)
+      .height(124.dp)
       .semantics { contentDescription = "Drag right edge to create a new page to the right" }
       .testTag("edge_drag_right_zone")
       .pointerInput(enabled) {
         detectHorizontalDragGestures(
-          onDragStart = { rightDragAccum = 0f },
+          onDragStart = {
+            rightDragAccum = 0f
+            rightCommittedInGesture = false
+          },
           onHorizontalDrag = { change, dragAmount ->
             change.consume()
             rightDragAccum += dragAmount
-            val progress = EdgeDragMath.computeProgress(rightDragAccum, thresholdPx)
+            val effectiveDrag = (abs(rightDragAccum) - deadZonePx).coerceAtLeast(0f)
+            val progress = EdgeDragMath.computeProgress(effectiveDrag, thresholdPx)
             onProgressChanged(EdgeDragDirection.RIGHT, progress)
           },
           onDragEnd = {
-            val progress = EdgeDragMath.computeProgress(rightDragAccum, thresholdPx)
+            val effectiveDrag = (abs(rightDragAccum) - deadZonePx).coerceAtLeast(0f)
+            val progress = EdgeDragMath.computeProgress(effectiveDrag, thresholdPx)
             rightDragAccum = 0f
             onProgressChanged(EdgeDragDirection.NONE, 0f)
-            if (EdgeDragMath.shouldCommit(progress)) {
+            if (!rightCommittedInGesture && EdgeDragMath.shouldCommit(progress)) {
+              rightCommittedInGesture = true
               onCommitCreate(EdgeDragDirection.RIGHT)
             }
           },
           onDragCancel = {
             rightDragAccum = 0f
+            rightCommittedInGesture = false
             onProgressChanged(EdgeDragDirection.NONE, 0f)
           },
         )
@@ -120,8 +142,8 @@ fun BoxScope.EdgeDragPageHandles(
       color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
       border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
       modifier = Modifier
-        .width(20.dp)
-        .height(64.dp),
+        .width(18.dp)
+        .height(58.dp),
     ) {
       Box(contentAlignment = Alignment.Center) {
         Icon(
@@ -134,35 +156,43 @@ fun BoxScope.EdgeDragPageHandles(
     }
   }
 
-  // Bottom-edge drag zone -> Create page below
+  // Bottom-edge drag zone -> Create page below (only on final page)
   var downDragAccum by remember { mutableFloatStateOf(0f) }
+  var downCommittedInGesture by remember { androidx.compose.runtime.mutableStateOf(false) }
   Box(
     contentAlignment = Alignment.BottomCenter,
     modifier = Modifier
       .align(Alignment.BottomCenter)
-      .width(140.dp)
-      .height(28.dp)
+      .width(124.dp)
+      .height(24.dp)
       .semantics { contentDescription = "Drag bottom edge to create a new page below" }
       .testTag("edge_drag_bottom_zone")
       .pointerInput(enabled) {
         detectVerticalDragGestures(
-          onDragStart = { downDragAccum = 0f },
+          onDragStart = {
+            downDragAccum = 0f
+            downCommittedInGesture = false
+          },
           onVerticalDrag = { change, dragAmount ->
             change.consume()
             downDragAccum += dragAmount
-            val progress = EdgeDragMath.computeProgress(downDragAccum, thresholdPx)
+            val effectiveDrag = (abs(downDragAccum) - deadZonePx).coerceAtLeast(0f)
+            val progress = EdgeDragMath.computeProgress(effectiveDrag, thresholdPx)
             onProgressChanged(EdgeDragDirection.DOWN, progress)
           },
           onDragEnd = {
-            val progress = EdgeDragMath.computeProgress(downDragAccum, thresholdPx)
+            val effectiveDrag = (abs(downDragAccum) - deadZonePx).coerceAtLeast(0f)
+            val progress = EdgeDragMath.computeProgress(effectiveDrag, thresholdPx)
             downDragAccum = 0f
             onProgressChanged(EdgeDragDirection.NONE, 0f)
-            if (EdgeDragMath.shouldCommit(progress)) {
+            if (!downCommittedInGesture && EdgeDragMath.shouldCommit(progress)) {
+              downCommittedInGesture = true
               onCommitCreate(EdgeDragDirection.DOWN)
             }
           },
           onDragCancel = {
             downDragAccum = 0f
+            downCommittedInGesture = false
             onProgressChanged(EdgeDragDirection.NONE, 0f)
           },
         )
@@ -173,8 +203,8 @@ fun BoxScope.EdgeDragPageHandles(
       color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
       border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
       modifier = Modifier
-        .width(64.dp)
-        .height(20.dp),
+        .width(58.dp)
+        .height(18.dp),
     ) {
       Box(contentAlignment = Alignment.Center) {
         Icon(

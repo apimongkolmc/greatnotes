@@ -50,6 +50,7 @@ import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import com.example.greatnotes.core.display.ExternalDisplayFrameSnapshot
 import com.example.greatnotes.core.display.ExternalDisplayManager
+import com.example.greatnotes.core.display.LiveCanvasEditingOverlay
 import com.example.greatnotes.core.handwriting.EditorTool
 import com.example.greatnotes.core.handwriting.HandwritingRecognitionResult
 import com.example.greatnotes.core.model.ContextualBottomBarMode
@@ -62,7 +63,9 @@ import com.example.greatnotes.core.model.PaperSize
 import com.example.greatnotes.core.model.PaperTemplateType
 import com.example.greatnotes.core.model.TextBoxObject
 import com.example.greatnotes.core.model.ToolbarDockPosition
+import com.example.greatnotes.core.rendering.AdjacentPageSnapshot
 import com.example.greatnotes.core.rendering.GreatnotesCanvasView
+import com.example.greatnotes.core.rendering.PageNavigationEngine
 import com.example.greatnotes.core.storage.GreatnotesSettings
 import com.example.greatnotes.core.storage.SettingsRepository
 import com.example.greatnotes.feature.study.StudyModeSheet
@@ -110,6 +113,7 @@ fun WorkspaceEditorScreen(
 
   val externalDisplayManager = remember(context) { ExternalDisplayManager(context) }
   val externalDisplayState by externalDisplayManager.state.collectAsState()
+  var liveEditingOverlay by remember { mutableStateOf(LiveCanvasEditingOverlay()) }
 
   val scope = rememberCoroutineScope()
 
@@ -166,9 +170,36 @@ fun WorkspaceEditorScreen(
 
   val isTextDoc = uiState.activeDocument?.documentType == DocumentType.TEXT_DOC
   val isWhiteboard = uiState.activeDocument?.documentType == DocumentType.WHITEBOARD
+  val canCreatePageAtEndBoundary = EdgeDragMath.canCreatePageAtBoundary(
+    activePageIndex = uiState.activePageIndex,
+    totalPageCount = uiState.pages.size,
+    isReadOnly = uiState.isReadOnly,
+    isInfiniteCanvas = isWhiteboard || isTextDoc,
+  )
   val activeDocTitle = uiState.activeDocument?.title
     ?: uiState.openTabs.firstOrNull { it.documentId == uiState.activeDocumentId }?.title
     ?: "Document"
+
+  val navigateToPagePreservingZoomAndPosition: (Int) -> Unit = { targetIndex ->
+    val targetPage = uiState.pages.getOrNull(targetIndex)
+    val canvas = canvasViewRef
+    val alignedViewport = if (targetPage != null && !isWhiteboard && canvas != null && canvas.width > 0 && canvas.height > 0) {
+      PageNavigationEngine.computeAlignedViewportForPageChange(
+        currentViewport = uiState.viewport,
+        viewWidthPx = canvas.width.toFloat(),
+        viewHeightPx = canvas.height.toFloat(),
+        targetPageWidthPt = targetPage.widthPt,
+        targetPageHeightPt = targetPage.heightPt,
+        direction = settings.pageNavigationDirection,
+        goingForward = targetIndex >= uiState.activePageIndex,
+      )
+    } else null
+    viewModel.selectPage(
+      index = targetIndex,
+      revealContextualBar = true,
+      viewportOverride = alignedViewport,
+    )
+  }
 
   val openNewTextBoxAt: (Float, Float) -> Unit = { x, y ->
     val page = uiState.activePage
@@ -215,26 +246,36 @@ fun WorkspaceEditorScreen(
   }
 
   DisposableEffect(externalDisplayManager) {
-    externalDisplayManager.startMonitoring()
+    externalDisplayManager.startMonitoring(settings.externalDisplayMode)
     onDispose {
       externalDisplayManager.release()
       viewModel.flushPendingSaves()
     }
   }
 
-  // Push live page content, viewport zoom/pan, and ephemeral Laser Pointer marks to external display
+  // Push live page content, live in-progress editing actions, viewport zoom/pan, and Laser Pointer marks to Cast View
   val externalFrameSnapshot = remember(
     uiState.activePage,
     uiState.activePageContent,
     uiState.activePageBackgroundBitmap,
     uiState.viewport,
     uiState.liveLaserTrail,
+    uiState.selection,
+    liveEditingOverlay,
     isWhiteboard,
     settings.laserFadeDurationMs,
     canvasViewRef?.width,
     canvasViewRef?.height,
   ) {
     val page = uiState.activePage
+    val syncedOverlay = if (liveEditingOverlay.activeSelection != uiState.selection &&
+      liveEditingOverlay.inProgressPayload == null &&
+      liveEditingOverlay.lassoMarqueePoints.isEmpty()
+    ) {
+      liveEditingOverlay.copy(activeSelection = uiState.selection)
+    } else {
+      liveEditingOverlay
+    }
     ExternalDisplayFrameSnapshot(
       pageWidthPt = page?.widthPt ?: PaperSize.A4.portraitWidthPt,
       pageHeightPt = page?.heightPt ?: PaperSize.A4.portraitHeightPt,
@@ -245,6 +286,7 @@ fun WorkspaceEditorScreen(
         pageId = page?.id.orEmpty(),
         documentId = page?.documentId.orEmpty(),
       ),
+      liveEditingOverlay = syncedOverlay,
       backgroundBitmap = uiState.activePageBackgroundBitmap,
       mediaBaseDir = viewModel.mediaBaseDir,
       hostViewport = uiState.viewport,
@@ -315,11 +357,11 @@ fun WorkspaceEditorScreen(
           totalPages = uiState.pages.size,
           isReadOnly = uiState.isReadOnly,
           isBookmarked = uiState.activePage?.isBookmarked == true,
-          isExternalDisplayPresenting = externalDisplayState.isPresenting,
+          isExternalDisplayPresenting = externalDisplayState.isCastViewActive,
           hasExternalDisplayConnected = externalDisplayState.connectedDisplays.isNotEmpty(),
           onToggleSidebar = { showPageSidebar = !showPageSidebar },
-          onPrevPage = { viewModel.selectPage(uiState.activePageIndex - 1, revealContextualBar = true) },
-          onNextPage = { viewModel.selectPage(uiState.activePageIndex + 1, revealContextualBar = true) },
+          onPrevPage = { navigateToPagePreservingZoomAndPosition(uiState.activePageIndex - 1) },
+          onNextPage = { navigateToPagePreservingZoomAndPosition(uiState.activePageIndex + 1) },
           onOpenExternalDisplay = {
             externalDisplayManager.refreshDisplays()
             showExternalDisplaySheet = true
@@ -398,6 +440,45 @@ fun WorkspaceEditorScreen(
               modifier = Modifier.fillMaxSize(),
             )
           } else if (activePage != null) {
+            val prevPageEntity = uiState.pages.getOrNull(uiState.activePageIndex - 1)
+            val nextPageEntity = uiState.pages.getOrNull(uiState.activePageIndex + 1)
+            val prevSnapshot = remember(
+              prevPageEntity,
+              uiState.pageThumbnailPayloads,
+              uiState.pageThumbnailBackgrounds,
+            ) {
+              prevPageEntity?.let { prev ->
+                AdjacentPageSnapshot(
+                  pageId = prev.id,
+                  pageIndex = prev.pageIndex,
+                  widthPt = prev.widthPt,
+                  heightPt = prev.heightPt,
+                  templateId = prev.templateId,
+                  paperColorArgb = prev.paperColorArgb,
+                  payload = uiState.pageThumbnailPayloads[prev.id],
+                  backgroundBitmap = uiState.pageThumbnailBackgrounds[prev.id],
+                )
+              }
+            }
+            val nextSnapshot = remember(
+              nextPageEntity,
+              uiState.pageThumbnailPayloads,
+              uiState.pageThumbnailBackgrounds,
+            ) {
+              nextPageEntity?.let { next ->
+                AdjacentPageSnapshot(
+                  pageId = next.id,
+                  pageIndex = next.pageIndex,
+                  widthPt = next.widthPt,
+                  heightPt = next.heightPt,
+                  templateId = next.templateId,
+                  paperColorArgb = next.paperColorArgb,
+                  payload = uiState.pageThumbnailPayloads[next.id],
+                  backgroundBitmap = uiState.pageThumbnailBackgrounds[next.id],
+                )
+              }
+            }
+
             AndroidView(
               factory = { ctx ->
                 GreatnotesCanvasView(ctx).apply {
@@ -414,7 +495,7 @@ fun WorkspaceEditorScreen(
                 canvasView.laserColorArgb = settings.laserColorArgb
                 canvasView.laserFadeDurationMs = settings.laserFadeDurationMs
                 canvasView.pageNavigationDirection = settings.pageNavigationDirection
-                canvasView.canCreatePageByEdgeDrag = !isWhiteboard && !uiState.isReadOnly
+                canvasView.canCreatePageByEdgeDrag = canCreatePageAtEndBoundary
                 canvasView.activeStrokeWidthPt = uiState.activeStrokeWidthPt
                 canvasView.activeShapeMode = uiState.shapeMode
                 canvasView.shapeFillEnabled = uiState.shapeFillEnabled
@@ -437,7 +518,12 @@ fun WorkspaceEditorScreen(
                 canvasView.onSelectionChanged = { sel -> viewModel.onSelectionChanged(sel) }
                 canvasView.onViewportChanged = { vp -> viewModel.onViewportChanged(vp) }
                 canvasView.onZoomInteraction = { viewModel.triggerZoomBar() }
-                canvasView.onPageNavigationGesture = { delta -> viewModel.navigatePageByDelta(delta) }
+                canvasView.onPageNavigationGesture = { delta ->
+                  navigateToPagePreservingZoomAndPosition(uiState.activePageIndex + delta)
+                }
+                canvasView.onContinuousPageChanged = { newIndex, syncedViewport ->
+                  viewModel.onContinuousPageChanged(newIndex, syncedViewport)
+                }
                 canvasView.onPagePanInteraction = { viewModel.triggerPageNavBar() }
                 canvasView.onEdgeDragProgress = { dir, prog ->
                   edgeDragDirection = dir
@@ -450,6 +536,9 @@ fun WorkspaceEditorScreen(
                 }
                 canvasView.onLaserTrailUpdated = { trail ->
                   viewModel.updateLiveLaserTrail(trail)
+                }
+                canvasView.onLiveEditingOverlayChanged = { overlay ->
+                  liveEditingOverlay = overlay
                 }
                 canvasView.onTapeToggled = { tapeId -> viewModel.toggleTapeReveal(tapeId) }
                 canvasView.onTextBoxTapped = { box ->
@@ -487,6 +576,9 @@ fun WorkspaceEditorScreen(
                 }
 
                 canvasView.configurePage(
+                  pageId = activePage.id,
+                  activePageIndex = uiState.activePageIndex,
+                  totalPageCount = uiState.pages.size,
                   widthPt = activePage.widthPt,
                   heightPt = activePage.heightPt,
                   templateId = activePage.templateId,
@@ -499,6 +591,8 @@ fun WorkspaceEditorScreen(
                   selection = uiState.selection,
                   backgroundBitmap = uiState.activePageBackgroundBitmap,
                   mediaBaseDir = viewModel.mediaBaseDir,
+                  prevPageSnapshot = prevSnapshot,
+                  nextPageSnapshot = nextSnapshot,
                   savedViewport = uiState.viewport,
                   resetViewport = pageChanged,
                 )
@@ -513,10 +607,10 @@ fun WorkspaceEditorScreen(
             }
           }
 
-          // Section 4.1 Edge-Drag Page Creation Handles & Live Preview (Non-Whiteboard, Non-TextDoc)
+          // Section 4.1 Edge-Drag Page Creation Handles & Live Preview (ONLY on final page boundary!)
           if (!isTextDoc && !isWhiteboard && activePage != null && !uiState.isReadOnly) {
             EdgeDragPageHandles(
-              enabled = true,
+              enabled = canCreatePageAtEndBoundary,
               onProgressChanged = { dir, prog ->
                 edgeDragDirection = dir
                 edgeDragProgress = prog
@@ -526,9 +620,9 @@ fun WorkspaceEditorScreen(
               },
             )
             EdgeDragNewPagePreview(
-              direction = edgeDragDirection,
-              progress = edgeDragProgress,
-              nextPageNumber = uiState.activePageIndex + 2,
+              direction = if (canCreatePageAtEndBoundary) edgeDragDirection else EdgeDragDirection.NONE,
+              progress = if (canCreatePageAtEndBoundary) edgeDragProgress else 0f,
+              nextPageNumber = uiState.pages.size + 1,
               modifier = Modifier.zIndex(4f),
             )
           }
@@ -770,8 +864,8 @@ fun WorkspaceEditorScreen(
               canUndo = uiState.canUndo,
               canRedo = uiState.canRedo,
               isReadOnly = uiState.isReadOnly,
-              onPrevPage = { viewModel.selectPage(uiState.activePageIndex - 1, revealContextualBar = true) },
-              onNextPage = { viewModel.selectPage(uiState.activePageIndex + 1, revealContextualBar = true) },
+              onPrevPage = { navigateToPagePreservingZoomAndPosition(uiState.activePageIndex - 1) },
+              onNextPage = { navigateToPagePreservingZoomAndPosition(uiState.activePageIndex + 1) },
               onZoomOut = { canvasViewRef?.zoomBy(0.85f) },
               onZoomIn = { canvasViewRef?.zoomBy(1.2f) },
               onZoomFit = { canvasViewRef?.fitToPage() },
@@ -991,18 +1085,10 @@ fun WorkspaceEditorScreen(
         scope.launch { settingsRepository.setExternalDisplayMode(mode) }
         externalDisplayManager.updateMode(mode)
       },
-      onStartPresenting = { displayId ->
-        externalDisplayManager.startPresenting(
-          displayId = displayId,
-          mode = settings.externalDisplayMode,
-          snapshot = externalFrameSnapshot,
-        )
+      onSelectDestination = { displayId ->
+        externalDisplayManager.selectDestination(displayId)
       },
-      onStopPresenting = { externalDisplayManager.stopPresenting() },
       onRefreshDisplays = { externalDisplayManager.refreshDisplays() },
-      onZoomExternalOut = { externalDisplayManager.zoomExternalBy(0.85f) },
-      onZoomExternalIn = { externalDisplayManager.zoomExternalBy(1.2f) },
-      onResetExternalZoom = { externalDisplayManager.resetExternalZoom() },
       onOpenSystemCastSettings = { ExternalDisplayManager.openSystemWirelessDisplaySettings(context) },
       onDismiss = { showExternalDisplaySheet = false },
     )

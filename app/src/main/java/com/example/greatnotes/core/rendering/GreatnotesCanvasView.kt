@@ -12,6 +12,7 @@ import android.os.Build
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import com.example.greatnotes.core.display.LiveCanvasEditingOverlay
 import com.example.greatnotes.core.handwriting.EditorTool
 import com.example.greatnotes.core.handwriting.EraserEngine
 import com.example.greatnotes.core.handwriting.EraserMode
@@ -67,6 +68,12 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   private val viewport = ViewportController()
   private var hasInitializedViewport = false
 
+  private var currentPageId: String = ""
+  private var activePageIndex: Int = 0
+  private var totalPageCount: Int = 1
+  private var prevPageSnapshot: AdjacentPageSnapshot? = null
+  private var nextPageSnapshot: AdjacentPageSnapshot? = null
+
   private var pageWidthPt: Float = PaperSize.A4.portraitWidthPt
   private var pageHeightPt: Float = PaperSize.A4.portraitHeightPt
   private var templateId: String = PaperTemplateType.RULED.id
@@ -106,10 +113,14 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   private var lastRotateAngleDeg: Float = 0f
   private var transformDidMutate: Boolean = false
 
-  // Pan, directional page swipe & edge-drag state
+  // Pan, continuous multi-page scroll, directional swipe & edge-drag state
   private var isPanning: Boolean = false
   private var isMultiTouchPanning: Boolean = false
   private var didScaleDuringMultiTouch: Boolean = false
+  private var didNavigatePageDuringGesture: Boolean = false
+  private var hasFinishedCurrentPanGesture: Boolean = false
+  private var hasCommittedEdgeDragInGesture: Boolean = false
+  private var gestureStartBoundaryState: GestureStartBoundaryState? = null
   private var panDownX: Float = 0f
   private var panDownY: Float = 0f
   private var panMovedDistance: Float = 0f
@@ -150,7 +161,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   var laserColorArgb: Long = ToolColorPresets.laserColors[0]
   var laserFadeDurationMs: Long = 1400L
   var pageNavigationDirection: PageNavigationDirection = PageNavigationDirection.HORIZONTAL
-  var canCreatePageByEdgeDrag: Boolean = true
+  var canCreatePageByEdgeDrag: Boolean = false
   var activeStrokeWidthPt: Float = 2.6f
   var activeShapeMode: ShapeCreationMode = ShapeCreationMode.AUTO_RECOGNIZE
   var shapeFillEnabled: Boolean = false
@@ -174,10 +185,12 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   var onViewportChanged: ((ViewportState) -> Unit)? = null
   var onZoomInteraction: ((ViewportState) -> Unit)? = null
   var onPageNavigationGesture: ((Int) -> Unit)? = null
+  var onContinuousPageChanged: ((newPageIndex: Int, syncedViewport: ViewportState) -> Unit)? = null
   var onPagePanInteraction: (() -> Unit)? = null
   var onEdgeDragProgress: ((EdgeDragDirection, Float) -> Unit)? = null
   var onEdgeDragCommit: ((EdgeDragDirection) -> Unit)? = null
   var onLaserTrailUpdated: ((List<LaserTrailPoint>) -> Unit)? = null
+  var onLiveEditingOverlayChanged: ((LiveCanvasEditingOverlay) -> Unit)? = null
   var onTextBoxTapped: ((TextBoxObject) -> Unit)? = null
   var onCreateTextBoxAt: ((Float, Float) -> Unit)? = null
   var onHyperlinkActivated: ((HyperlinkObject) -> Unit)? = null
@@ -196,10 +209,58 @@ class GreatnotesCanvasView(context: Context) : View(context) {
         )
         if (recognized != null) {
           snappedPreviewShape = recognized
+          emitLiveEditingOverlay()
           invalidate()
         }
       }
     }
+  }
+
+  private fun emitLiveEditingOverlay() {
+    val listener = onLiveEditingOverlayChanged ?: return
+    val wetStroke = if (isDrawingStroke && snappedPreviewShape == null && activePoints.isNotEmpty()) {
+      val toolType = activeEditorToolAsStrokeTool()
+      val pts = if (toolType == StrokeToolType.HIGHLIGHTER && straightLineHighlighter && activePoints.size >= 2) {
+        listOf(activePoints.first(), activePoints.last())
+      } else {
+        activePoints.toList()
+      }
+      InkStroke(
+        id = "wet",
+        tool = toolType,
+        colorArgb = activeColorArgb,
+        baseWidthPt = activeStrokeWidthPt,
+        alpha = if (toolType == StrokeToolType.HIGHLIGHTER) 0.34f else 1f,
+        points = pts,
+      )
+    } else null
+
+    val previewTape = if (isDrawingTape && tapeMovedDistance >= 10f) buildPreviewTapeStrip() else null
+    val inProgressMutated = if (isErasing || lassoDragMode == LassoDragMode.MOVING ||
+      lassoDragMode == LassoDragMode.RESIZING || lassoDragMode == LassoDragMode.ROTATING
+    ) {
+      pagePayload
+    } else null
+
+    val marquee = if (lassoDragMode == LassoDragMode.SELECTING && lassoPoints.size >= 2) {
+      lassoPoints.toList()
+    } else emptyList()
+
+    listener(
+      LiveCanvasEditingOverlay(
+        inProgressPayload = inProgressMutated,
+        wetInkStroke = wetStroke,
+        snappedShapePreview = snappedPreviewShape,
+        previewTapeStrip = previewTape,
+        isErasing = isErasing,
+        eraserX = eraserCursorX,
+        eraserY = eraserCursorY,
+        eraserRadiusPt = eraserRadiusPt,
+        lassoMarqueePoints = marquee,
+        lassoMode = lassoMode,
+        activeSelection = selectionState,
+      ),
+    )
   }
 
   private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -266,6 +327,9 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   }
 
   fun configurePage(
+    pageId: String = "",
+    activePageIndex: Int = 0,
+    totalPageCount: Int = 1,
     widthPt: Float,
     heightPt: Float,
     templateId: String,
@@ -275,16 +339,27 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     selection: SelectionState,
     backgroundBitmap: Bitmap? = null,
     mediaBaseDir: File? = null,
+    prevPageSnapshot: AdjacentPageSnapshot? = null,
+    nextPageSnapshot: AdjacentPageSnapshot? = null,
     savedViewport: ViewportState? = null,
     resetViewport: Boolean = false,
   ) {
+    val resolvedPageId = pageId.ifBlank { payload.pageId }
+    val pageIdChangedFromExternal = resolvedPageId.isNotEmpty() && this.currentPageId != resolvedPageId
     val dimensionsChanged = this.pageWidthPt != widthPt || this.pageHeightPt != heightPt
     val payloadChanged = this.pagePayload !== payload && this.pagePayload != payload
     val templateChanged = this.templateId != templateId || this.paperColorArgb != paperColorArgb
     val selectionChanged = this.selectionState != selection
     val bgChanged = this.backgroundPageBitmap !== backgroundBitmap
     val mediaChanged = this.mediaBaseDir != mediaBaseDir
+    val neighborsChanged = this.prevPageSnapshot != prevPageSnapshot || this.nextPageSnapshot != nextPageSnapshot ||
+      this.activePageIndex != activePageIndex || this.totalPageCount != totalPageCount
 
+    this.currentPageId = resolvedPageId
+    this.activePageIndex = activePageIndex
+    this.totalPageCount = totalPageCount.coerceAtLeast(1)
+    this.prevPageSnapshot = prevPageSnapshot
+    this.nextPageSnapshot = nextPageSnapshot
     this.pageWidthPt = widthPt
     this.pageHeightPt = heightPt
     this.templateId = templateId
@@ -295,21 +370,37 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     this.backgroundPageBitmap = backgroundBitmap
     this.mediaBaseDir = mediaBaseDir
 
-    if (dimensionsChanged || payloadChanged || mediaChanged) {
+    if (dimensionsChanged || payloadChanged || mediaChanged || pageIdChangedFromExternal) {
       cacheDirty = true
     }
 
-    if (resetViewport || dimensionsChanged) {
+    // Do not overwrite live viewport if the page change was initiated by continuous scroll inside this View
+    val shouldApplySavedViewport = (resetViewport && pageIdChangedFromExternal && !isPanning) || dimensionsChanged
+    if (shouldApplySavedViewport) {
       hasInitializedViewport = false
       if (savedViewport != null && savedViewport.scale > 0f && (savedViewport.offsetX != 0f || savedViewport.offsetY != 0f)) {
-        viewport.restore(savedViewport)
+        if (width > 0 && height > 0 && !isInfiniteCanvas) {
+          val settled = PageNavigationEngine.settleViewportToPageBounds(
+            currentViewport = savedViewport,
+            viewWidthPx = width.toFloat(),
+            viewHeightPx = height.toFloat(),
+            pageWidthPt = widthPt,
+            pageHeightPt = heightPt,
+            isInfiniteCanvas = false,
+          )
+          viewport.restore(settled)
+        } else {
+          viewport.restore(savedViewport)
+        }
         hasInitializedViewport = true
       } else if (width > 0 && height > 0) {
         initializeDefaultViewport(width.toFloat(), height.toFloat())
       }
     }
 
-    if (dimensionsChanged || payloadChanged || templateChanged || selectionChanged || bgChanged || mediaChanged || resetViewport) {
+    if (dimensionsChanged || payloadChanged || templateChanged || selectionChanged ||
+      bgChanged || mediaChanged || neighborsChanged || shouldApplySavedViewport
+    ) {
       invalidate()
     }
   }
@@ -401,9 +492,23 @@ class GreatnotesCanvasView(context: Context) : View(context) {
 
   override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
     super.onSizeChanged(w, h, oldw, oldh)
-    if (w > 0 && h > 0 && !hasInitializedViewport) {
-      initializeDefaultViewport(w.toFloat(), h.toFloat())
-      onViewportChanged?.invoke(viewport.state)
+    if (w > 0 && h > 0) {
+      if (!hasInitializedViewport) {
+        initializeDefaultViewport(w.toFloat(), h.toFloat())
+        onViewportChanged?.invoke(viewport.state)
+      } else if (!isInfiniteCanvas) {
+        // Keep current zoom level and re-align cleanly on orientation / window size change
+        val settled = PageNavigationEngine.settleViewportToPageBounds(
+          currentViewport = viewport.state,
+          viewWidthPx = w.toFloat(),
+          viewHeightPx = h.toFloat(),
+          pageWidthPt = pageWidthPt,
+          pageHeightPt = pageHeightPt,
+          isInfiniteCanvas = false,
+        )
+        viewport.restore(settled)
+        onViewportChanged?.invoke(viewport.state)
+      }
     }
   }
 
@@ -412,6 +517,45 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       lastStylusTimeMs = System.currentTimeMillis()
     }
     return super.onHoverEvent(event)
+  }
+
+  override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+    if (event.actionMasked == MotionEvent.ACTION_SCROLL && width > 0 && height > 0) {
+      val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+      val hScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL)
+      if (vScroll != 0f || hScroll != 0f) {
+        val scrollStepPx = 68f * resources.displayMetrics.density.coerceIn(1f, 3.5f)
+        val (dx, dy) = if (!isInfiniteCanvas && pageNavigationDirection == PageNavigationDirection.HORIZONTAL && abs(hScroll) < 0.01f) {
+          // Map standard vertical mouse wheel to horizontal page scroll when Horizontal navigation is configured
+          (vScroll * scrollStepPx) to 0f
+        } else {
+          (-hScroll * scrollStepPx) to (vScroll * scrollStepPx)
+        }
+        applyPanStep(
+          dx = dx,
+          dy = dy,
+          totalDx = dx,
+          totalDy = dy,
+          evaluateEdgeOverscroll = false,
+        )
+        val settled = PageNavigationEngine.settleViewportToPageBounds(
+          currentViewport = viewport.state,
+          viewWidthPx = width.toFloat(),
+          viewHeightPx = height.toFloat(),
+          pageWidthPt = pageWidthPt,
+          pageHeightPt = pageHeightPt,
+          isInfiniteCanvas = isInfiniteCanvas,
+        )
+        if (settled != viewport.state) {
+          viewport.restore(settled)
+          onViewportChanged?.invoke(viewport.state)
+        }
+        onPagePanInteraction?.invoke()
+        invalidate()
+        return true
+      }
+    }
+    return super.onGenericMotionEvent(event)
   }
 
   @SuppressLint("ClickableViewAccessibility")
@@ -437,7 +581,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       return true
     }
 
-    // Two-finger gesture always pans/zooms or performs directional page navigation
+    // Two-finger gesture always pans/zooms or performs continuous page scrolling
     if (event.pointerCount > 1) {
       if (isDrawingStroke || isDrawingTape || isErasing || isLaserActive || lassoDragMode != LassoDragMode.NONE) {
         cancelActiveGesture()
@@ -449,22 +593,23 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     val effectiveTool = if (isStylusEraserEnd) EditorTool.ERASER else activeTool
     // Laser Pointer never mutates permanent content, so allow it even during Read-Only viewing.
     val allowToolInReadOnly = effectiveTool == EditorTool.LASER
+    val touchOutsidePaperForPan = actionMasked == MotionEvent.ACTION_DOWN &&
+      shouldPanFromMarginOrBezel(event, effectiveTool, isStylus || isStylusEraserEnd)
     val shouldPanInstead = (isReadOnly && !allowToolInReadOnly) ||
-      shouldRejectAsPalm(event, isStylus || isStylusEraserEnd)
+      shouldRejectAsPalm(event, isStylus || isStylusEraserEnd) ||
+      touchOutsidePaperForPan
 
     when (actionMasked) {
       MotionEvent.ACTION_DOWN -> {
         parent?.requestDisallowInterceptTouchEvent(true)
         didScaleDuringMultiTouch = false
         isMultiTouchPanning = false
+        didNavigatePageDuringGesture = false
+        hasFinishedCurrentPanGesture = false
+        hasCommittedEdgeDragInGesture = false
         resetEdgeDragPreview()
         if (shouldPanInstead) {
-          isPanning = true
-          panDownX = event.x
-          panDownY = event.y
-          panMovedDistance = 0f
-          lastPanX = event.x
-          lastPanY = event.y
+          beginSingleTouchPan(event.x, event.y)
         } else {
           requestUnbufferedDispatch(event)
           when (effectiveTool) {
@@ -492,9 +637,13 @@ class GreatnotesCanvasView(context: Context) : View(context) {
             panMovedDistance += hypot(dx, dy)
             lastPanX = event.x
             lastPanY = event.y
-            viewport.panBy(dx, dy)
-            onViewportChanged?.invoke(viewport.state)
-            evaluateEdgeDragOverscroll(event.x - panDownX, event.y - panDownY)
+            applyPanStep(
+              dx = dx,
+              dy = dy,
+              totalDx = event.x - panDownX,
+              totalDy = event.y - panDownY,
+              evaluateEdgeOverscroll = !didScaleDuringMultiTouch,
+            )
             invalidate()
           }
         }
@@ -508,13 +657,17 @@ class GreatnotesCanvasView(context: Context) : View(context) {
           isLaserActive -> finishLaserPointer()
           lassoDragMode != LassoDragMode.NONE -> finishLassoInteraction()
           isMultiTouchPanning -> {
-            finishPanNavigationOrEdgeDrag(
-              totalDx = lastPanX - multiPanStartX,
-              totalDy = lastPanY - multiPanStartY,
-              allowSwipe = !didScaleDuringMultiTouch,
-            )
+            if (!hasFinishedCurrentPanGesture) {
+              hasFinishedCurrentPanGesture = true
+              finishPanNavigationOrEdgeDrag(
+                totalDx = lastPanX - multiPanStartX,
+                totalDy = lastPanY - multiPanStartY,
+                allowSwipe = !didScaleDuringMultiTouch,
+              )
+            }
           }
           isPanning && panMovedDistance < 14f -> {
+            resetEdgeDragPreview()
             val px = viewport.screenToPageX(event.x)
             val py = viewport.screenToPageY(event.y)
             // First check Study Tape tap so users can peel/hide answers in Read-Only / palm-pan mode
@@ -533,19 +686,94 @@ class GreatnotesCanvasView(context: Context) : View(context) {
             }
           }
           isPanning -> {
-            finishPanNavigationOrEdgeDrag(
-              totalDx = event.x - panDownX,
-              totalDy = event.y - panDownY,
-              allowSwipe = !didScaleDuringMultiTouch,
-            )
+            if (!hasFinishedCurrentPanGesture) {
+              hasFinishedCurrentPanGesture = true
+              finishPanNavigationOrEdgeDrag(
+                totalDx = event.x - panDownX,
+                totalDy = event.y - panDownY,
+                allowSwipe = !didScaleDuringMultiTouch,
+              )
+            }
           }
         }
         isPanning = false
         isMultiTouchPanning = false
         didScaleDuringMultiTouch = false
+        didNavigatePageDuringGesture = false
+        gestureStartBoundaryState = null
       }
     }
     return true
+  }
+
+  /**
+   * Allows smooth touch/stylus scrolling when starting a drag in the surround margin outside the
+   * active page paper (where ink would be clipped anyway) without interfering with in-page writing
+   * or Lasso handles.
+   */
+  private fun shouldPanFromMarginOrBezel(
+    event: MotionEvent,
+    effectiveTool: EditorTool,
+    isStylus: Boolean,
+  ): Boolean {
+    if (isInfiniteCanvas || width <= 0 || height <= 0) return false
+    val px = viewport.screenToPageX(event.x)
+    val py = viewport.screenToPageY(event.y)
+
+    if (effectiveTool == EditorTool.LASSO) {
+      if (isPointOnLassoSelectionOrHandle(px, py)) return false
+      // Allow a 24pt halo around the paper for starting rectangular/freeform lasso marquees
+      return px < -24f || px > pageWidthPt + 24f || py < -24f || py > pageHeightPt + 24f
+    }
+
+    // Any touch or stylus down in the gray surround outside the paper scrolls the page strip
+    val isOutsidePaper = px < 0f || px > pageWidthPt || py < 0f || py > pageHeightPt
+    if (isOutsidePaper) return true
+
+    // For non-stylus finger/mouse touch, starting right on the outer 16dp viewport bezel scrolls
+    if (!isStylus) {
+      val bezelPx = 16f * resources.displayMetrics.density.coerceIn(1f, 3.5f)
+      val atHorizontalBezel = pageNavigationDirection == PageNavigationDirection.HORIZONTAL &&
+        (event.x <= bezelPx || event.x >= width - bezelPx)
+      val atVerticalBezel = pageNavigationDirection == PageNavigationDirection.VERTICAL &&
+        (event.y <= bezelPx || event.y >= height - bezelPx)
+      if (atHorizontalBezel || atVerticalBezel) return true
+    }
+
+    return false
+  }
+
+  private fun isPointOnLassoSelectionOrHandle(px: Float, py: Float): Boolean {
+    val bounds = selectionState.bounds ?: return false
+    if (selectionState.isEmpty) return false
+    val invScale = 1f / viewport.state.scale.coerceAtLeast(0.25f)
+    val pad = 8f * invScale
+    val handleHit = 20f * invScale
+    val rotX = bounds.centerX
+    val rotY = bounds.top - pad - 22f * invScale
+    if (hypot(px - rotX, py - rotY) <= handleHit) return true
+    val resX = bounds.right + pad
+    val resY = bounds.bottom + pad
+    if (hypot(px - resX, py - resY) <= handleHit) return true
+    return px in (bounds.left - pad)..(bounds.right + pad) && py in (bounds.top - pad)..(bounds.bottom + pad)
+  }
+
+  private fun beginSingleTouchPan(downX: Float, downY: Float) {
+    isPanning = true
+    panDownX = downX
+    panDownY = downY
+    panMovedDistance = 0f
+    lastPanX = downX
+    lastPanY = downY
+    gestureStartBoundaryState = PageNavigationEngine.captureGestureStartBoundaryState(
+      activePageIndex = activePageIndex,
+      totalPageCount = totalPageCount,
+      viewport = viewport.state,
+      viewWidthPx = width.toFloat(),
+      viewHeightPx = height.toFloat(),
+      pageWidthPt = pageWidthPt,
+      pageHeightPt = pageHeightPt,
+    )
   }
 
   private fun shouldRejectAsPalm(event: MotionEvent, isStylus: Boolean): Boolean {
@@ -564,23 +792,37 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       MotionEvent.ACTION_POINTER_DOWN -> {
         isPanning = true
         isMultiTouchPanning = true
+        hasFinishedCurrentPanGesture = false
         val cx = centroidX(event)
         val cy = centroidY(event)
         lastPanX = cx
         lastPanY = cy
         multiPanStartX = cx
         multiPanStartY = cy
+        if (gestureStartBoundaryState == null) {
+          gestureStartBoundaryState = PageNavigationEngine.captureGestureStartBoundaryState(
+            activePageIndex = activePageIndex,
+            totalPageCount = totalPageCount,
+            viewport = viewport.state,
+            viewWidthPx = width.toFloat(),
+            viewHeightPx = height.toFloat(),
+            pageWidthPt = pageWidthPt,
+            pageHeightPt = pageHeightPt,
+          )
+        }
         resetEdgeDragPreview()
       }
       MotionEvent.ACTION_MOVE -> {
         val cx = centroidX(event)
         val cy = centroidY(event)
         if (isPanning && !scaleDetector.isInProgress) {
-          viewport.panBy(cx - lastPanX, cy - lastPanY)
-          onViewportChanged?.invoke(viewport.state)
-          if (!didScaleDuringMultiTouch) {
-            evaluateEdgeDragOverscroll(cx - multiPanStartX, cy - multiPanStartY)
-          }
+          applyPanStep(
+            dx = cx - lastPanX,
+            dy = cy - lastPanY,
+            totalDx = cx - multiPanStartX,
+            totalDy = cy - multiPanStartY,
+            evaluateEdgeOverscroll = !didScaleDuringMultiTouch,
+          )
           invalidate()
         }
         lastPanX = cx
@@ -588,11 +830,14 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       }
       MotionEvent.ACTION_POINTER_UP -> {
         if (event.pointerCount <= 2) {
-          finishPanNavigationOrEdgeDrag(
-            totalDx = lastPanX - multiPanStartX,
-            totalDy = lastPanY - multiPanStartY,
-            allowSwipe = !didScaleDuringMultiTouch,
-          )
+          if (!hasFinishedCurrentPanGesture) {
+            hasFinishedCurrentPanGesture = true
+            finishPanNavigationOrEdgeDrag(
+              totalDx = lastPanX - multiPanStartX,
+              totalDy = lastPanY - multiPanStartY,
+              allowSwipe = !didScaleDuringMultiTouch,
+            )
+          }
           isPanning = false
           isMultiTouchPanning = false
         }
@@ -600,30 +845,106 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     }
   }
 
-  private fun evaluateEdgeDragOverscroll(totalDx: Float, totalDy: Float) {
-    if (isInfiniteCanvas || !canCreatePageByEdgeDrag || width <= 0 || height <= 0) return
-    val thresholdPx = 150f * resources.displayMetrics.density.coerceIn(1f, 3f) * 0.55f
-    val pageRightScreen = viewport.pageToScreenX(pageWidthPt)
-    val pageBottomScreen = viewport.pageToScreenY(pageHeightPt)
-    val overscrollRight = (width - pageRightScreen)
-    val overscrollBottom = (height - pageBottomScreen)
+  private fun applyPanStep(
+    dx: Float,
+    dy: Float,
+    totalDx: Float,
+    totalDy: Float,
+    evaluateEdgeOverscroll: Boolean,
+  ) {
+    val step = PageNavigationEngine.applyScrollDelta(
+      currentViewport = viewport.state,
+      dxPx = dx,
+      dyPx = dy,
+      viewWidthPx = width.toFloat(),
+      viewHeightPx = height.toFloat(),
+      pageWidthPt = pageWidthPt,
+      pageHeightPt = pageHeightPt,
+      activePageIndex = activePageIndex,
+      totalPageCount = totalPageCount,
+      direction = pageNavigationDirection,
+      isInfiniteCanvas = isInfiniteCanvas,
+      prevPageWidthPt = prevPageSnapshot?.widthPt ?: pageWidthPt,
+      prevPageHeightPt = prevPageSnapshot?.heightPt ?: pageHeightPt,
+      nextPageWidthPt = nextPageSnapshot?.widthPt ?: pageWidthPt,
+      nextPageHeightPt = nextPageSnapshot?.heightPt ?: pageHeightPt,
+    )
 
-    val (dir, progress) = when {
-      // Overscrolling past right edge -> create page to the right
-      overscrollRight > 48f && abs(totalDx) > abs(totalDy) * 1.25f -> {
-        EdgeDragDirection.RIGHT to ((overscrollRight - 48f) / thresholdPx).coerceIn(0f, 1.25f)
+    viewport.restore(step.viewport)
+
+    if (step.pageChanged && step.activePageIndex != activePageIndex) {
+      val goingForward = step.activePageIndex > activePageIndex
+      val targetSnap = if (goingForward) nextPageSnapshot else prevPageSnapshot
+      didNavigatePageDuringGesture = true
+      resetEdgeDragPreview()
+
+      if (targetSnap != null) {
+        // Optimistically swap in the neighbor page snapshot so the current frame has zero flicker
+        val oldActiveSnap = AdjacentPageSnapshot(
+          pageId = currentPageId,
+          pageIndex = activePageIndex,
+          widthPt = pageWidthPt,
+          heightPt = pageHeightPt,
+          templateId = templateId,
+          paperColorArgb = paperColorArgb,
+          payload = pagePayload,
+          backgroundBitmap = backgroundPageBitmap,
+        )
+        currentPageId = targetSnap.pageId
+        activePageIndex = step.activePageIndex
+        pageWidthPt = targetSnap.widthPt
+        pageHeightPt = targetSnap.heightPt
+        templateId = targetSnap.templateId
+        paperColorArgb = targetSnap.paperColorArgb
+        pagePayload = targetSnap.payload ?: PageContentPayload(pageId = targetSnap.pageId, documentId = pagePayload.documentId)
+        backgroundPageBitmap = targetSnap.backgroundBitmap
+        selectionState = SelectionState()
+        cacheDirty = true
+        if (goingForward) {
+          prevPageSnapshot = oldActiveSnap
+          nextPageSnapshot = null
+        } else {
+          nextPageSnapshot = oldActiveSnap
+          prevPageSnapshot = null
+        }
+      } else {
+        activePageIndex = step.activePageIndex
       }
-      // Overscrolling past bottom edge -> create page below
-      overscrollBottom > 48f && abs(totalDy) > abs(totalDx) * 1.25f -> {
-        EdgeDragDirection.DOWN to ((overscrollBottom - 48f) / thresholdPx).coerceIn(0f, 1.25f)
-      }
-      else -> EdgeDragDirection.NONE to 0f
+
+      onContinuousPageChanged?.invoke(step.activePageIndex, viewport.state)
+      onPagePanInteraction?.invoke()
+      return
     }
 
-    if (dir != activeEdgeDragDirection || abs(progress - activeEdgeDragProgress) > 0.02f) {
-      activeEdgeDragDirection = dir
-      activeEdgeDragProgress = progress
-      onEdgeDragProgress?.invoke(dir, progress)
+    onViewportChanged?.invoke(viewport.state)
+
+    if (evaluateEdgeOverscroll) {
+      evaluateEdgeDragOverscroll(totalDx, totalDy)
+    }
+  }
+
+  private fun evaluateEdgeDragOverscroll(totalDx: Float, totalDy: Float) {
+    if (!canCreatePageByEdgeDrag) {
+      resetEdgeDragPreview()
+      return
+    }
+    val evaluation = PageNavigationEngine.evaluateEdgeDragOverscroll(
+      activePageIndex = activePageIndex,
+      totalPageCount = totalPageCount,
+      isReadOnly = isReadOnly,
+      isInfiniteCanvas = isInfiniteCanvas,
+      didNavigateDuringGesture = didNavigatePageDuringGesture,
+      didScaleDuringGesture = didScaleDuringMultiTouch,
+      startState = gestureStartBoundaryState,
+      totalDxPx = totalDx,
+      totalDyPx = totalDy,
+      density = resources.displayMetrics.density,
+    )
+
+    if (evaluation.direction != activeEdgeDragDirection || abs(evaluation.progress - activeEdgeDragProgress) > 0.02f) {
+      activeEdgeDragDirection = evaluation.direction
+      activeEdgeDragProgress = evaluation.progress
+      onEdgeDragProgress?.invoke(evaluation.direction, evaluation.progress)
     }
   }
 
@@ -640,38 +961,90 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     val commitProgress = activeEdgeDragProgress
     resetEdgeDragPreview()
 
-    if (!allowSwipe || isInfiniteCanvas) return
+    if (isInfiniteCanvas) {
+      if (hypot(totalDx, totalDy) > 36f) {
+        onPagePanInteraction?.invoke()
+      }
+      return
+    }
 
-    if (commitDir != EdgeDragDirection.NONE && commitProgress >= 1.0f) {
+    // 1. Intentional page creation at the final page boundary (never if we navigated during this gesture)
+    if (allowSwipe &&
+      canCreatePageByEdgeDrag &&
+      !didNavigatePageDuringGesture &&
+      !hasCommittedEdgeDragInGesture &&
+      PageNavigationEngine.canCreatePageByEdgeDrag(activePageIndex, totalPageCount, isReadOnly, isInfiniteCanvas) &&
+      commitDir != EdgeDragDirection.NONE &&
+      commitProgress >= 1.0f
+    ) {
+      hasCommittedEdgeDragInGesture = true
+      settleViewportWithinActivePageBounds()
       onEdgeDragCommit?.invoke(commitDir)
       return
     }
 
-    val swipeThresholdPx = 110f * resources.displayMetrics.density.coerceIn(1f, 3f) * 0.65f
-    val fitScale = if (width > 0 && height > 0 && pageWidthPt > 0f && pageHeightPt > 0f) {
-      min((width - 96f).coerceAtLeast(64f) / pageWidthPt, (height - 96f).coerceAtLeast(64f) / pageHeightPt)
-    } else 1f
-    val nearFitZoom = viewport.state.scale <= fitScale * 1.35f
-
-    if (nearFitZoom) {
-      when (pageNavigationDirection) {
-        PageNavigationDirection.HORIZONTAL -> {
-          if (abs(totalDx) >= swipeThresholdPx && abs(totalDx) > abs(totalDy) * 1.4f) {
-            onPageNavigationGesture?.invoke(if (totalDx < 0f) 1 else -1)
-            return
+    // 2. Quick directional swipe between existing pages (if continuous scroll midpoint wasn't already crossed)
+    if (allowSwipe && !didNavigatePageDuringGesture) {
+      val swipeDelta = PageNavigationEngine.detectQuickPageSwipe(
+        activePageIndex = activePageIndex,
+        totalPageCount = totalPageCount,
+        direction = pageNavigationDirection,
+        didNavigateDuringGesture = didNavigatePageDuringGesture,
+        didScaleDuringGesture = didScaleDuringMultiTouch,
+        startState = gestureStartBoundaryState,
+        totalDxPx = totalDx,
+        totalDyPx = totalDy,
+        density = resources.displayMetrics.density,
+      )
+      if (swipeDelta != 0) {
+        val targetIndex = activePageIndex + swipeDelta
+        if (targetIndex in 0 until totalPageCount) {
+          val targetSnap = if (swipeDelta > 0) nextPageSnapshot else prevPageSnapshot
+          val aligned = PageNavigationEngine.computeAlignedViewportForPageChange(
+            currentViewport = viewport.state,
+            viewWidthPx = width.toFloat(),
+            viewHeightPx = height.toFloat(),
+            targetPageWidthPt = targetSnap?.widthPt ?: pageWidthPt,
+            targetPageHeightPt = targetSnap?.heightPt ?: pageHeightPt,
+            direction = pageNavigationDirection,
+            goingForward = swipeDelta > 0,
+          )
+          viewport.restore(aligned)
+          val continuousCallback = onContinuousPageChanged
+          if (continuousCallback != null) {
+            continuousCallback(targetIndex, aligned)
+          } else {
+            onViewportChanged?.invoke(aligned)
+            onPageNavigationGesture?.invoke(swipeDelta)
           }
-        }
-        PageNavigationDirection.VERTICAL -> {
-          if (abs(totalDy) >= swipeThresholdPx && abs(totalDy) > abs(totalDx) * 1.4f) {
-            onPageNavigationGesture?.invoke(if (totalDy < 0f) 1 else -1)
-            return
-          }
+          invalidate()
+          return
         }
       }
     }
 
-    if (hypot(totalDx, totalDy) > 36f) {
+    // 3. Settle any rubber-band boundary overscroll back into clean page alignment
+    settleViewportWithinActivePageBounds()
+
+    if (hypot(totalDx, totalDy) > 36f || didNavigatePageDuringGesture) {
       onPagePanInteraction?.invoke()
+    }
+  }
+
+  private fun settleViewportWithinActivePageBounds() {
+    if (isInfiniteCanvas || width <= 0 || height <= 0) return
+    val settled = PageNavigationEngine.settleViewportToPageBounds(
+      currentViewport = viewport.state,
+      viewWidthPx = width.toFloat(),
+      viewHeightPx = height.toFloat(),
+      pageWidthPt = pageWidthPt,
+      pageHeightPt = pageHeightPt,
+      isInfiniteCanvas = false,
+    )
+    if (settled != viewport.state) {
+      viewport.restore(settled)
+      onViewportChanged?.invoke(viewport.state)
+      invalidate()
     }
   }
 
@@ -824,6 +1197,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     tapeMovedDistance += hypot(px - tapeCurrX, py - tapeCurrY)
     tapeCurrX = px
     tapeCurrY = py
+    emitLiveEditingOverlay()
     invalidate()
   }
 
@@ -959,6 +1333,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
         }
       }
     }
+    emitLiveEditingOverlay()
     invalidate()
   }
 
@@ -1099,6 +1474,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       eraserDidMutate = true
       cacheDirty = true
     }
+    emitLiveEditingOverlay()
     invalidate()
   }
 
@@ -1110,6 +1486,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       onPayloadMutated?.invoke(before, pagePayload, "Erase (${eraserMode.label})")
     }
     eraserDidMutate = false
+    emitLiveEditingOverlay()
     invalidate()
   }
   // endregion
@@ -1225,6 +1602,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
 
       LassoDragMode.NONE -> Unit
     }
+    emitLiveEditingOverlay()
   }
 
   private fun finishLassoInteraction() {
@@ -1274,6 +1652,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       LassoDragMode.NONE -> Unit
     }
     lassoDragMode = LassoDragMode.NONE
+    emitLiveEditingOverlay()
     invalidate()
   }
   // endregion
@@ -1282,6 +1661,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     pagePayload = after
     cacheDirty = true
     onPayloadMutated?.invoke(before, after, label)
+    emitLiveEditingOverlay()
     invalidate()
   }
 
@@ -1308,7 +1688,10 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     lassoPoints.clear()
     isPanning = false
     isMultiTouchPanning = false
+    didNavigatePageDuringGesture = false
+    gestureStartBoundaryState = null
     resetEdgeDragPreview()
+    emitLiveEditingOverlay()
   }
 
   private fun activeEditorToolAsStrokeTool(): StrokeToolType = when (activeTool) {
@@ -1448,6 +1831,69 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     }
   }
 
+  private fun drawAdjacentPageInStrip(
+    canvas: Canvas,
+    snapshot: AdjacentPageSnapshot,
+    offsetXPt: Float,
+    offsetYPt: Float,
+    visibleWorldBounds: CanvasRect,
+  ) {
+    val pad = 12f
+    val intersects = (offsetXPt + snapshot.widthPt + pad >= visibleWorldBounds.left) &&
+      (offsetXPt - pad <= visibleWorldBounds.right) &&
+      (offsetYPt + snapshot.heightPt + pad >= visibleWorldBounds.top) &&
+      (offsetYPt - pad <= visibleWorldBounds.bottom)
+    if (!intersects) return
+
+    canvas.save()
+    canvas.translate(offsetXPt, offsetYPt)
+
+    // Page elevation shadow
+    canvas.drawRoundRect(4f, 6f, snapshot.widthPt + 4f, snapshot.heightPt + 6f, 6f, 6f, shadowPaint)
+
+    canvas.save()
+    canvas.clipRect(0f, 0f, snapshot.widthPt, snapshot.heightPt)
+
+    val bgBmp = snapshot.backgroundBitmap
+    if (bgBmp != null && !bgBmp.isRecycled) {
+      canvas.drawColor(Color.WHITE)
+      canvas.drawBitmap(
+        bgBmp,
+        Rect(0, 0, bgBmp.width, bgBmp.height),
+        RectF(0f, 0f, snapshot.widthPt, snapshot.heightPt),
+        bitmapPaint,
+      )
+    } else {
+      PaperTemplateRenderer.drawPaper(
+        canvas = canvas,
+        widthPt = snapshot.widthPt,
+        heightPt = snapshot.heightPt,
+        templateId = snapshot.templateId,
+        paperColorArgb = snapshot.paperColorArgb,
+      )
+    }
+
+    snapshot.payload?.let { neighborPayload ->
+      val localVisibleBounds = CanvasRect(
+        left = visibleWorldBounds.left - offsetXPt,
+        top = visibleWorldBounds.top - offsetYPt,
+        right = visibleWorldBounds.right - offsetXPt,
+        bottom = visibleWorldBounds.bottom - offsetYPt,
+      )
+      CanvasObjectRenderer.drawPageObjects(
+        canvas = canvas,
+        payload = neighborPayload,
+        mediaBaseDir = mediaBaseDir,
+        pageWidthPt = snapshot.widthPt,
+        pageHeightPt = snapshot.heightPt,
+        visibleWorldBounds = localVisibleBounds,
+      )
+    }
+
+    canvas.restore()
+    canvas.restore()
+  }
+
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
     val vp = viewport.state
@@ -1500,7 +1946,40 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     canvas.translate(vp.offsetX, vp.offsetY)
     canvas.scale(vp.scale, vp.scale)
 
-    // Page elevation shadow
+    val visibleWorldBounds = CanvasRect(
+      left = viewport.screenToPageX(0f),
+      top = viewport.screenToPageY(0f),
+      right = viewport.screenToPageX(width.toFloat()),
+      bottom = viewport.screenToPageY(height.toFloat()),
+    )
+
+    // Adjacent Previous Page in Continuous Multi-Page Strip (when scrolling between existing pages)
+    prevPageSnapshot?.takeIf { activePageIndex > 0 }?.let { prev ->
+      val (prevOffsetX, prevOffsetY) = when (pageNavigationDirection) {
+        PageNavigationDirection.HORIZONTAL -> {
+          -(prev.widthPt + PageNavigationEngine.PAGE_GAP_PT) to ((pageHeightPt - prev.heightPt) * 0.5f)
+        }
+        PageNavigationDirection.VERTICAL -> {
+          ((pageWidthPt - prev.widthPt) * 0.5f) to -(prev.heightPt + PageNavigationEngine.PAGE_GAP_PT)
+        }
+      }
+      drawAdjacentPageInStrip(canvas, prev, prevOffsetX, prevOffsetY, visibleWorldBounds)
+    }
+
+    // Adjacent Next Page in Continuous Multi-Page Strip (when scrolling between existing pages)
+    nextPageSnapshot?.takeIf { activePageIndex < totalPageCount - 1 }?.let { next ->
+      val (nextOffsetX, nextOffsetY) = when (pageNavigationDirection) {
+        PageNavigationDirection.HORIZONTAL -> {
+          (pageWidthPt + PageNavigationEngine.PAGE_GAP_PT) to ((pageHeightPt - next.heightPt) * 0.5f)
+        }
+        PageNavigationDirection.VERTICAL -> {
+          ((pageWidthPt - next.widthPt) * 0.5f) to (pageHeightPt + PageNavigationEngine.PAGE_GAP_PT)
+        }
+      }
+      drawAdjacentPageInStrip(canvas, next, nextOffsetX, nextOffsetY, visibleWorldBounds)
+    }
+
+    // Active Page elevation shadow
     canvas.drawRoundRect(4f, 6f, pageWidthPt + 4f, pageHeightPt + 6f, 6f, 6f, shadowPaint)
 
     canvas.save()

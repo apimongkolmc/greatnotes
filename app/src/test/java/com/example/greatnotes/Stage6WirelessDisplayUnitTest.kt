@@ -12,12 +12,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pure-JVM unit tests for Stage 6 Wireless Display & Presentation (Section 15):
+ * Pure-JVM unit tests for Greatnotes Cast View:
  * - Preferred default 1920 x 1080 (Full HD, 16:9) resolution negotiation
  * - Graceful receiver adaptation when 1080p is unavailable
  * - Aspect-ratio preservation with zero stretching for portrait & landscape pages
- * - Presentation Mode locking external zoom to Android host controls
- * - Hide Toolbars Mode supporting independent external zoom
+ * - Mode 1 (Default): Hides toolbars, synchronizes zoom and canvas position with tablet/host device
+ * - Mode 2 (Locked): Hides toolbars, locks shared-screen zoom to 100% (1.0x full-page fit)
+ * - Mode 3 (Duplicate): Mirrors the entire device screen including Greatnotes toolbars
+ * - App Screen Sharing destination detection and exact status name "Screen Sharing to other app"
  */
 class Stage6WirelessDisplayUnitTest {
 
@@ -69,11 +71,10 @@ class Stage6WirelessDisplayUnitTest {
       displayHeightPx = 1080f,
       pageWidthPt = portraitW,
       pageHeightPt = portraitH,
-      mode = ExternalDisplayMode.HIDE_TOOLBARS,
+      mode = ExternalDisplayMode.LOCKED,
       hostViewport = ViewportState(scale = 1f),
       hostCanvasWidthPx = 1080f,
       hostCanvasHeightPx = 1920f,
-      externalZoomScale = 1.0f,
     )
     assertTrue(portraitResult.aspectRatioPreserved)
     val renderedPortraitW = portraitW * portraitResult.scale
@@ -92,11 +93,10 @@ class Stage6WirelessDisplayUnitTest {
       displayHeightPx = 1080f,
       pageWidthPt = landscapeW,
       pageHeightPt = landscapeH,
-      mode = ExternalDisplayMode.HIDE_TOOLBARS,
+      mode = ExternalDisplayMode.LOCKED,
       hostViewport = ViewportState(scale = 1f),
       hostCanvasWidthPx = 1920f,
       hostCanvasHeightPx = 1080f,
-      externalZoomScale = 1.0f,
     )
     val renderedLandW = landscapeW * landscapeResult.scale
     val renderedLandH = landscapeH * landscapeResult.scale
@@ -107,18 +107,18 @@ class Stage6WirelessDisplayUnitTest {
   }
 
   @Test
-  fun presentationMode_locksExternalZoomAndFollowsHostDeviceZoomAndPan() {
+  fun defaultMode_synchronizesZoomAndCanvasPositionWithHostDevice() {
     val pageW = PaperSize.A4.portraitWidthPt
     val pageH = PaperSize.A4.portraitHeightPt
     val hostW = 1000f
     val hostH = 1400f
     val hostFitScale = minOf((hostW - 96f) / pageW, (hostH - 96f) / pageH)
 
-    // Presenter zooms in 2x on their Android device, even if externalZoomScale was set to 3.0f
+    // User zooms in 2.25x on the tablet and pans to (25% X, 30% Y) of the page
     val zoomedHostViewport = ViewportState(
-      scale = hostFitScale * 2.0f,
-      offsetX = hostW * 0.5f - (pageW * 0.25f) * (hostFitScale * 2.0f),
-      offsetY = hostH * 0.5f - (pageH * 0.25f) * (hostFitScale * 2.0f),
+      scale = hostFitScale * 2.25f,
+      offsetX = hostW * 0.5f - (pageW * 0.25f) * (hostFitScale * 2.25f),
+      offsetY = hostH * 0.5f - (pageH * 0.30f) * (hostFitScale * 2.25f),
     )
 
     val result = ExternalDisplayEngine.computePageTransform(
@@ -126,63 +126,89 @@ class Stage6WirelessDisplayUnitTest {
       displayHeightPx = 1080f,
       pageWidthPt = pageW,
       pageHeightPt = pageH,
-      mode = ExternalDisplayMode.PRESENTATION,
+      mode = ExternalDisplayMode.DEFAULT,
       hostViewport = zoomedHostViewport,
       hostCanvasWidthPx = hostW,
       hostCanvasHeightPx = hostH,
-      externalZoomScale = 3.0f, // Must be ignored in Presentation Mode!
     )
 
-    assertTrue(result.isZoomLockedToHost)
-    assertEquals(2.0f, result.effectiveZoomMultiplier, 0.05f)
-    assertEquals(result.baseFitScale * 2.0f, result.scale, 0.05f)
-    // Verify focal point (25% across page) projects to the center of the 1920x1080 external display
+    assertTrue(result.isZoomSynchronizedWithHost)
+    assertFalse(result.isLockedTo100Percent)
+    assertEquals(2.25f, result.effectiveZoomMultiplier, 0.05f)
+    assertEquals(result.baseFitScale * 2.25f, result.scale, 0.05f)
+
+    // Focal point (25% X, 30% Y) on the tablet maps directly to the center of the 1920x1080 shared screen
     val projectedX = (pageW * 0.25f) * result.scale + result.offsetX
-    val projectedY = (pageH * 0.25f) * result.scale + result.offsetY
+    val projectedY = (pageH * 0.30f) * result.scale + result.offsetY
     assertEquals(960f, projectedX, 1.5f)
     assertEquals(540f, projectedY, 1.5f)
   }
 
   @Test
-  fun hideToolbarsMode_supportsIndependentExternalZoomWithinBounds() {
+  fun lockedMode_locksSharedScreenZoomTo100PercentEvenWhenHostZooms() {
     val pageW = PaperSize.A4.portraitWidthPt
     val pageH = PaperSize.A4.portraitHeightPt
+    val hostW = 1000f
+    val hostH = 1400f
+    val hostFitScale = minOf((hostW - 96f) / pageW, (hostH - 96f) / pageH)
 
-    val zoomed = ExternalDisplayEngine.computePageTransform(
+    // Even when tablet is zoomed in 3.5x and panned to a corner, Locked Mode stays locked at 100% (1.0x fit)
+    val zoomedHostViewport = ViewportState(
+      scale = hostFitScale * 3.5f,
+      offsetX = -1200f,
+      offsetY = -900f,
+    )
+
+    val locked = ExternalDisplayEngine.computePageTransform(
       displayWidthPx = 1920f,
       displayHeightPx = 1080f,
       pageWidthPt = pageW,
       pageHeightPt = pageH,
-      mode = ExternalDisplayMode.HIDE_TOOLBARS,
-      hostViewport = ViewportState(scale = 1.0f),
-      hostCanvasWidthPx = 1000f,
-      hostCanvasHeightPx = 1400f,
-      externalZoomScale = 1.75f,
+      mode = ExternalDisplayMode.LOCKED,
+      hostViewport = zoomedHostViewport,
+      hostCanvasWidthPx = hostW,
+      hostCanvasHeightPx = hostH,
     )
-    assertFalse(zoomed.isZoomLockedToHost)
-    assertEquals(1.75f, zoomed.effectiveZoomMultiplier, 0.001f)
-    assertEquals(zoomed.baseFitScale * 1.75f, zoomed.scale, 0.01f)
 
-    // Extreme values clamp cleanly to [MIN_EXTERNAL_ZOOM, MAX_EXTERNAL_ZOOM]
-    val clampedMax = ExternalDisplayEngine.computePageTransform(
-      displayWidthPx = 1920f,
-      displayHeightPx = 1080f,
-      pageWidthPt = pageW,
-      pageHeightPt = pageH,
-      mode = ExternalDisplayMode.HIDE_TOOLBARS,
-      hostViewport = ViewportState(scale = 1.0f),
-      hostCanvasWidthPx = 1000f,
-      hostCanvasHeightPx = 1400f,
-      externalZoomScale = 9.0f,
-    )
-    assertEquals(ExternalDisplayEngine.MAX_EXTERNAL_ZOOM, clampedMax.effectiveZoomMultiplier, 0.001f)
+    assertTrue(locked.isLockedTo100Percent)
+    assertFalse(locked.isZoomSynchronizedWithHost)
+    assertEquals(1.0f, locked.effectiveZoomMultiplier, 0.001f)
+    assertEquals(locked.baseFitScale, locked.scale, 0.001f)
   }
 
   @Test
-  fun classifyConnectionType_distinguishesDisplayTechnologiesHonestly() {
-    assertTrue(ExternalDisplayEngine.classifyConnectionType("Living Room Chromecast", true).contains("Google Cast"))
-    assertTrue(ExternalDisplayEngine.classifyConnectionType("Samsung Smart View Miracast", true).contains("Miracast"))
+  fun appScreenSharing_formatsExactStatusNameAndDistinguishesExternalDisplays() {
+    // Sharing to another app must display exact status "Screen Sharing to other app"
+    val isZoomShare = ExternalDisplayEngine.isAppScreenShareDestination("Zoom Screen Share VirtualDisplay")
+    assertTrue(isZoomShare)
+    assertEquals(
+      "Screen Sharing to other app",
+      ExternalDisplayEngine.formatDestinationDisplayName("Zoom Screen Share VirtualDisplay", isZoomShare),
+    )
+    assertEquals(
+      "Screen Sharing to other app",
+      ExternalDisplayEngine.classifyConnectionType("Zoom Screen Share VirtualDisplay", isZoomShare),
+    )
+
+    // Physical & wireless external displays keep their device name and honest technology classification
+    val isHdmiAppShare = ExternalDisplayEngine.isAppScreenShareDestination("USB-C HDMI Monitor")
+    assertFalse(isHdmiAppShare)
+    assertEquals(
+      "USB-C HDMI Monitor",
+      ExternalDisplayEngine.formatDestinationDisplayName("USB-C HDMI Monitor", isHdmiAppShare),
+    )
+    assertTrue(ExternalDisplayEngine.classifyConnectionType("Living Room Chromecast", false).contains("Google Cast"))
+    assertTrue(ExternalDisplayEngine.classifyConnectionType("Samsung Smart View Miracast", false).contains("Miracast"))
     assertTrue(ExternalDisplayEngine.classifyConnectionType("USB-C HDMI Monitor", false).contains("Wired"))
-    assertTrue(ExternalDisplayEngine.classifyConnectionType("Android Virtual Display", true).contains("Screen Sharing"))
+  }
+
+  @Test
+  fun externalDisplayMode_storedNameMigrationMapsLegacyAndNewModes() {
+    assertEquals(ExternalDisplayMode.DEFAULT, ExternalDisplayMode.fromStoredName("DEFAULT"))
+    assertEquals(ExternalDisplayMode.DEFAULT, ExternalDisplayMode.fromStoredName("PRESENTATION"))
+    assertEquals(ExternalDisplayMode.LOCKED, ExternalDisplayMode.fromStoredName("LOCKED"))
+    assertEquals(ExternalDisplayMode.LOCKED, ExternalDisplayMode.fromStoredName("HIDE_TOOLBARS"))
+    assertEquals(ExternalDisplayMode.DUPLICATE, ExternalDisplayMode.fromStoredName("DUPLICATE"))
+    assertEquals(ExternalDisplayMode.DUPLICATE, ExternalDisplayMode.fromStoredName("ENTIRE_SCREEN"))
   }
 }

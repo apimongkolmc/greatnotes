@@ -118,6 +118,7 @@ enum class AppThemeMode {
 fun GreatnotesTheme(
   themeMode: AppThemeMode = AppThemeMode.SYSTEM,
   dynamicColor: Boolean = false,
+  typographyScale: Float = 1.0f,
   content: @Composable () -> Unit,
 ) {
   val darkTheme = when (themeMode) {
@@ -126,9 +127,14 @@ fun GreatnotesTheme(
     AppThemeMode.DARK -> true
   }
 
+  val context = LocalContext.current
+  val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+  val isTvUiMode = (configuration.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK) ==
+    android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+  val effectiveScale = if (typographyScale != 1.0f) typographyScale else if (isTvUiMode) 1.14f else 1.0f
+
   val colorScheme = when {
     dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-      val context = LocalContext.current
       if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     }
     darkTheme -> GreatnotesDarkColorScheme
@@ -137,8 +143,9 @@ fun GreatnotesTheme(
 
   MaterialTheme(
     colorScheme = colorScheme,
-    typography = GreatnotesTypography,
+    typography = GreatnotesTypography.scaledBy(effectiveScale),
     shapes = GreatnotesShapes,
     content = content,
   )
 }
+

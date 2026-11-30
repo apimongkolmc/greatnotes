@@ -128,3 +128,33 @@ val GreatnotesTypography = Typography(
     letterSpacing = 0.2.sp,
   ),
 )
+
+private fun TextStyle.scaleFont(factor: Float): TextStyle {
+  if (kotlin.math.abs(factor - 1.0f) < 0.01f) return this
+  return copy(
+    fontSize = (fontSize.value * factor).sp,
+    lineHeight = (lineHeight.value * factor).sp,
+  )
+}
+
+fun Typography.scaledBy(factor: Float): Typography {
+  if (kotlin.math.abs(factor - 1.0f) < 0.01f) return this
+  return Typography(
+    displayLarge = displayLarge.scaleFont(factor),
+    displayMedium = displayMedium.scaleFont(factor),
+    displaySmall = displaySmall.scaleFont(factor),
+    headlineLarge = headlineLarge.scaleFont(factor),
+    headlineMedium = headlineMedium.scaleFont(factor),
+    headlineSmall = headlineSmall.scaleFont(factor),
+    titleLarge = titleLarge.scaleFont(factor),
+    titleMedium = titleMedium.scaleFont(factor),
+    titleSmall = titleSmall.scaleFont(factor),
+    bodyLarge = bodyLarge.scaleFont(factor),
+    bodyMedium = bodyMedium.scaleFont(factor),
+    bodySmall = bodySmall.scaleFont(factor),
+    labelLarge = labelLarge.scaleFont(factor),
+    labelMedium = labelMedium.scaleFont(factor),
+    labelSmall = labelSmall.scaleFont(factor),
+  )
+}
+

@@ -48,6 +48,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.greatnotes.core.adaptive.LocalAdaptiveWindowProfile
+import com.example.greatnotes.core.adaptive.adaptiveFocusableHighlight
 import com.example.greatnotes.core.designsystem.ExpressiveMorphingChip
 import com.example.greatnotes.core.storage.ElementCollectionEntity
 import com.example.greatnotes.core.storage.ElementItemEntity
@@ -71,6 +73,8 @@ fun ElementsSheet(
   var showCreateCollectionDialog by remember { mutableStateOf(false) }
   var showSaveSelectionDialog by remember { mutableStateOf(false) }
 
+  val windowProfile = LocalAdaptiveWindowProfile.current
+  val maxGridHeight = (windowProfile.heightDp * 0.48f).coerceIn(136f, 380f).dp
   val filteredItems = remember(items, selectedCollectionId) {
     if (selectedCollectionId == null) items else items.filter { it.collectionId == selectedCollectionId }
   }
@@ -164,7 +168,7 @@ fun ElementsSheet(
           columns = GridCells.Adaptive(minSize = 148.dp),
           modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 160.dp, max = 380.dp),
+            .heightIn(min = 120.dp, max = maxGridHeight),
           contentPadding = PaddingValues(vertical = 4.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
           horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -221,6 +225,7 @@ private fun ElementItemCard(
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
     modifier = Modifier
       .fillMaxWidth()
+      .adaptiveFocusableHighlight(RoundedCornerShape(20.dp))
       .clip(RoundedCornerShape(20.dp))
       .clickable(onClick = onStamp)
       .testTag("element_item_${item.id}"),

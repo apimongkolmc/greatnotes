@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -84,6 +85,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.greatnotes.core.adaptive.LocalAdaptiveWindowProfile
+import com.example.greatnotes.core.adaptive.adaptiveFocusableHighlight
 import com.example.greatnotes.core.audio.AudioRecorderState
 import com.example.greatnotes.core.designsystem.GreatnotesIcons
 import com.example.greatnotes.core.handwriting.EditorTool
@@ -103,6 +106,7 @@ fun WorkspaceTopBar(
   onShareClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val windowProfile = LocalAdaptiveWindowProfile.current
   val topBarInsets = WindowInsets.statusBars
     .union(WindowInsets.displayCutout)
     .union(WindowInsets.captionBar)
@@ -122,7 +126,7 @@ fun WorkspaceTopBar(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .heightIn(min = 52.dp)
+          .heightIn(min = if (windowProfile.isCompactHeight) 46.dp else 52.dp)
           .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
@@ -130,6 +134,7 @@ fun WorkspaceTopBar(
           onClick = onBackToHome,
           modifier = Modifier
             .minimumInteractiveComponentSize()
+            .adaptiveFocusableHighlight(CircleShape)
             .testTag("workspace_back_button"),
         ) {
           Icon(
@@ -157,6 +162,7 @@ fun WorkspaceTopBar(
           enabled = isShareEnabled,
           modifier = Modifier
             .minimumInteractiveComponentSize()
+            .adaptiveFocusableHighlight(CircleShape)
             .testTag("workspace_export_button"),
         ) {
           Icon(
@@ -189,6 +195,11 @@ fun WorkspaceSectionBar(
   onRecordClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val windowProfile = LocalAdaptiveWindowProfile.current
+  val isTightHorizontalSpace = windowProfile.widthDp < 376f || (windowProfile.widthDp / windowProfile.fontScale) < 340f
+  val pillHorizontalPad = if (isTightHorizontalSpace) 9.dp else 12.dp
+  val pillVerticalPad = if (windowProfile.isCompactHeight) 6.dp else 8.dp
+
   Surface(
     color = MaterialTheme.colorScheme.surfaceContainer,
     tonalElevation = 1.dp,
@@ -200,7 +211,8 @@ fun WorkspaceSectionBar(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 8.dp, vertical = 4.dp),
+          .then(if (isTightHorizontalSpace) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
+          .padding(horizontal = 8.dp, vertical = if (windowProfile.isCompactHeight) 2.dp else 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
@@ -238,12 +250,13 @@ fun WorkspaceSectionBar(
           ),
           modifier = Modifier
             .minimumInteractiveComponentSize()
+            .adaptiveFocusableHighlight(CircleShape)
             .clip(CircleShape)
             .clickable(enabled = !isReadOnly, onClick = onLassoClick)
             .testTag("section_bar_lasso_button"),
         ) {
           Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = pillHorizontalPad, vertical = pillVerticalPad),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
           ) {
@@ -267,7 +280,7 @@ fun WorkspaceSectionBar(
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
             modifier = Modifier
-              .padding(horizontal = 6.dp)
+              .padding(horizontal = if (isTightHorizontalSpace) 4.dp else 6.dp)
               .testTag("section_selector_group"),
           ) {
             Row(
@@ -292,14 +305,18 @@ fun WorkspaceSectionBar(
                   color = segBg,
                   contentColor = segFg,
                   modifier = Modifier
-                    .heightIn(min = 38.dp)
+                    .heightIn(min = if (windowProfile.isTv) 44.dp else 38.dp)
+                    .adaptiveFocusableHighlight(CircleShape)
                     .clip(CircleShape)
                     .clickable { onSelectSection(section) }
                     .testTag("section_tab_${section.name.lowercase()}"),
                 ) {
                   Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(
+                      horizontal = if (isTightHorizontalSpace) 9.dp else 12.dp,
+                      vertical = if (windowProfile.isCompactHeight) 5.dp else 7.dp,
+                    ),
                   ) {
                     Text(
                       text = section.displayName,
@@ -352,12 +369,13 @@ fun WorkspaceSectionBar(
           ),
           modifier = Modifier
             .minimumInteractiveComponentSize()
+            .adaptiveFocusableHighlight(CircleShape)
             .clip(CircleShape)
             .clickable(onClick = onRecordClick)
             .testTag("section_bar_record_button"),
         ) {
           Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = pillHorizontalPad, vertical = pillVerticalPad),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
           ) {
@@ -424,6 +442,7 @@ fun SidebarAndPageNavStrip(
           onClick = onToggleSidebar,
           modifier = Modifier
             .minimumInteractiveComponentSize()
+            .adaptiveFocusableHighlight(CircleShape)
             .testTag("toggle_page_sidebar_button"),
         ) {
           Icon(
@@ -439,6 +458,7 @@ fun SidebarAndPageNavStrip(
             enabled = currentPageOneBased > 1,
             modifier = Modifier
               .minimumInteractiveComponentSize()
+              .adaptiveFocusableHighlight(CircleShape)
               .testTag("header_prev_page_button"),
           ) {
             Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous page")
@@ -449,6 +469,7 @@ fun SidebarAndPageNavStrip(
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier
+              .adaptiveFocusableHighlight(RoundedCornerShape(10.dp))
               .clip(RoundedCornerShape(10.dp))
               .clickable(onClick = onToggleSidebar)
               .padding(horizontal = 8.dp, vertical = 8.dp)
@@ -460,6 +481,7 @@ fun SidebarAndPageNavStrip(
             enabled = currentPageOneBased < totalPages,
             modifier = Modifier
               .minimumInteractiveComponentSize()
+              .adaptiveFocusableHighlight(CircleShape)
               .testTag("header_next_page_button"),
           ) {
             Icon(Icons.Rounded.ChevronRight, contentDescription = "Next page")
@@ -471,19 +493,24 @@ fun SidebarAndPageNavStrip(
             enabled = !isReadOnly,
             modifier = Modifier
               .minimumInteractiveComponentSize()
+              .adaptiveFocusableHighlight(CircleShape)
               .testTag("whiteboard_sticky_note_button"),
           ) {
             Icon(Icons.Rounded.StickyNote2, contentDescription = "Add sticky note")
           }
           IconButton(
             onClick = onFitWhiteboardContent,
-            modifier = Modifier.minimumInteractiveComponentSize(),
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .adaptiveFocusableHighlight(CircleShape),
           ) {
             Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Fit whiteboard content")
           }
           IconButton(
             onClick = onCenterWhiteboardOrigin,
-            modifier = Modifier.minimumInteractiveComponentSize(),
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .adaptiveFocusableHighlight(CircleShape),
           ) {
             Icon(Icons.Rounded.MyLocation, contentDescription = "Center on origin")
           }
@@ -497,6 +524,7 @@ fun SidebarAndPageNavStrip(
             onClick = onOpenExternalDisplay,
             modifier = Modifier
               .minimumInteractiveComponentSize()
+              .adaptiveFocusableHighlight(CircleShape)
               .testTag("external_display_button"),
           ) {
             Icon(
@@ -517,6 +545,7 @@ fun SidebarAndPageNavStrip(
             onClick = onToggleBookmark,
             modifier = Modifier
               .minimumInteractiveComponentSize()
+              .adaptiveFocusableHighlight(CircleShape)
               .testTag("bookmark_page_button"),
           ) {
             Icon(
@@ -532,6 +561,7 @@ fun SidebarAndPageNavStrip(
           onClick = onToggleReadOnly,
           modifier = Modifier
             .minimumInteractiveComponentSize()
+            .adaptiveFocusableHighlight(CircleShape)
             .testTag("tool_readonly_button"),
         ) {
           Icon(
@@ -586,9 +616,13 @@ fun RepositionableToolsToolbar(
   onToggleCollapsed: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val windowProfile = LocalAdaptiveWindowProfile.current
   val isVerticalDock = dockPosition == ToolbarDockPosition.LEFT_CORNER ||
     dockPosition == ToolbarDockPosition.RIGHT_CORNER
   var showDockMenu by remember { mutableStateOf(false) }
+
+  val maxDockHeight = (windowProfile.heightDp * 0.72f).coerceAtLeast(168f).dp
+  val maxDockWidth = (windowProfile.widthDp - 20f).coerceAtLeast(180f).dp
 
   Surface(
     shape = RoundedCornerShape(26.dp),
@@ -596,7 +630,15 @@ fun RepositionableToolsToolbar(
     tonalElevation = 6.dp,
     shadowElevation = 6.dp,
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-    modifier = modifier.testTag("workspace_tool_dock"),
+    modifier = modifier
+      .then(
+        if (isVerticalDock) {
+          Modifier.heightIn(max = maxDockHeight)
+        } else {
+          Modifier.widthIn(max = maxDockWidth)
+        },
+      )
+      .testTag("workspace_tool_dock"),
   ) {
     if (isCollapsed) {
       // Collapsed state preserves active tool & section in a minimal unobtrusive pill
@@ -830,6 +872,9 @@ private fun ToolbarToolButton(
   accentDotColor: Color? = null,
   onClick: () -> Unit,
 ) {
+  val windowProfile = LocalAdaptiveWindowProfile.current
+  val targetSize = if (windowProfile.isTv) 52.dp else 48.dp
+  val iconSize = if (windowProfile.isTv) 23.dp else 21.dp
   val bg by animateColorAsState(
     targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
     animationSpec = ExpressiveMotion.effectsSpring(),
@@ -846,7 +891,8 @@ private fun ToolbarToolButton(
     color = bg,
     contentColor = fg,
     modifier = Modifier
-      .size(48.dp)
+      .size(targetSize)
+      .adaptiveFocusableHighlight(CircleShape)
       .clip(CircleShape)
       .clickable(onClick = onClick)
       .testTag(tag),
@@ -855,7 +901,7 @@ private fun ToolbarToolButton(
       Icon(
         imageVector = icon,
         contentDescription = label,
-        modifier = Modifier.size(21.dp),
+        modifier = Modifier.size(iconSize),
       )
       if (accentDotColor != null) {
         Box(

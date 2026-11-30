@@ -84,6 +84,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import com.example.greatnotes.core.adaptive.LocalAdaptiveWindowProfile
+import com.example.greatnotes.core.adaptive.adaptiveFocusableHighlight
 import com.example.greatnotes.core.designsystem.ExpressiveEmptyStateCard
 import com.example.greatnotes.core.designsystem.ExpressiveMorphingChip
 import com.example.greatnotes.core.designsystem.ExpressiveSegmentedIconPair
@@ -144,13 +146,15 @@ fun LibraryScreen(
     viewModel.navigateUpFolder()
   }
 
+  val windowProfile = LocalAdaptiveWindowProfile.current
+
   Box(modifier = modifier.fillMaxSize()) {
     Column(
       modifier = Modifier
         .fillMaxSize()
-        .padding(horizontal = if (isExpandedWidth) 28.dp else 16.dp),
+        .padding(horizontal = windowProfile.horizontalContentPaddingDp),
     ) {
-      Spacer(modifier = Modifier.height(12.dp))
+      Spacer(modifier = Modifier.height(if (windowProfile.isCompactHeight) 8.dp else 12.dp))
 
       // Top Section Header + Controls
       Row(
@@ -460,7 +464,7 @@ fun LibraryScreen(
         )
       } else if (uiState.isGridView) {
         LazyVerticalGrid(
-          columns = GridCells.Adaptive(minSize = 172.dp),
+          columns = GridCells.Adaptive(minSize = windowProfile.libraryGridMinCardWidthDp),
           contentPadding = PaddingValues(bottom = 104.dp),
           horizontalArrangement = Arrangement.spacedBy(14.dp),
           verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -718,6 +722,7 @@ private fun FolderGridCard(
   Surface(
     modifier = Modifier
       .fillMaxWidth()
+      .adaptiveFocusableHighlight(MaterialTheme.shapes.large)
       .clip(MaterialTheme.shapes.large)
       .clickable(onClick = onClick)
       .testTag("folder_card_${folder.id}"),
@@ -798,6 +803,7 @@ private fun DocumentGridCard(
   Surface(
     modifier = Modifier
       .fillMaxWidth()
+      .adaptiveFocusableHighlight(MaterialTheme.shapes.large)
       .clip(MaterialTheme.shapes.large)
       .clickable(onClick = onClick)
       .testTag("document_card_${document.id}"),
@@ -945,6 +951,7 @@ private fun FolderListRow(
   Surface(
     modifier = Modifier
       .fillMaxWidth()
+      .adaptiveFocusableHighlight(MaterialTheme.shapes.medium)
       .clip(MaterialTheme.shapes.medium)
       .clickable(onClick = onClick),
     shape = MaterialTheme.shapes.medium,
@@ -1000,6 +1007,7 @@ private fun DocumentListRow(
   Surface(
     modifier = Modifier
       .fillMaxWidth()
+      .adaptiveFocusableHighlight(MaterialTheme.shapes.medium)
       .clip(MaterialTheme.shapes.medium)
       .clickable(onClick = onClick),
     shape = MaterialTheme.shapes.medium,

@@ -87,6 +87,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.greatnotes.core.adaptive.LocalAdaptiveWindowProfile
+import com.example.greatnotes.core.adaptive.adaptiveFocusableHighlight
 import com.example.greatnotes.core.designsystem.ExpressiveMorphingChip
 import com.example.greatnotes.core.model.PageContentPayload
 import com.example.greatnotes.core.model.PaperTemplateType
@@ -132,9 +134,11 @@ fun PageSidebarPanel(
     if (bookmarksOnly) uiState.pages.filter { it.isBookmarked } else uiState.pages
   }
 
+  val windowProfile = LocalAdaptiveWindowProfile.current
+
   Surface(
     modifier = modifier
-      .width(284.dp)
+      .width(windowProfile.sidebarWidthDp)
       .fillMaxHeight()
       .testTag("page_sidebar_panel"),
     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -494,6 +498,7 @@ fun PageSidebarPanel(
                 ),
                 modifier = Modifier
                   .fillMaxWidth()
+                  .adaptiveFocusableHighlight(RoundedCornerShape(16.dp))
                   .clip(RoundedCornerShape(16.dp))
                   .clickable { item.pageId?.let { viewModel.jumpToPageById(it) } }
                   .testTag("outline_row_${item.id}"),
@@ -630,6 +635,7 @@ private fun PageThumbnailCard(
     ),
     modifier = Modifier
       .fillMaxWidth()
+      .adaptiveFocusableHighlight(RoundedCornerShape(18.dp))
       .clip(RoundedCornerShape(18.dp))
       .clickable(onClick = onClick)
       .testTag("page_thumb_${page.pageIndex}"),

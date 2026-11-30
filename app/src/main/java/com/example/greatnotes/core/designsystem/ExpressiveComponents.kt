@@ -39,6 +39,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.greatnotes.core.adaptive.LocalAdaptiveWindowProfile
+import com.example.greatnotes.core.adaptive.adaptiveFocusableHighlight
 import com.example.ui.theme.ExpressiveMotion
 
 /**
@@ -112,9 +114,13 @@ fun ExpressiveMorphingChip(
     label = "chipContentMorph",
   )
 
+  val profile = LocalAdaptiveWindowProfile.current
+
   Surface(
     modifier = modifier
       .minimumInteractiveComponentSize()
+      .defaultMinSize(minWidth = profile.minInteractiveTargetDp, minHeight = if (profile.isTelevision) 48.dp else 40.dp)
+      .adaptiveFocusableHighlight(RoundedCornerShape(cornerRadius))
       .clip(RoundedCornerShape(cornerRadius))
       .clickable(onClick = onClick),
     shape = RoundedCornerShape(cornerRadius),
@@ -126,7 +132,7 @@ fun ExpressiveMorphingChip(
   ) {
     Row(
       modifier = Modifier
-        .defaultMinSize(minHeight = 40.dp)
+        .defaultMinSize(minHeight = if (profile.isTelevision) 48.dp else 40.dp)
         .padding(horizontal = 14.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -161,6 +167,11 @@ fun ExpressiveSplitActionButton(
   onMenuClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val profile = LocalAdaptiveWindowProfile.current
+  val btnHeight = if (profile.isTelevision) 56.dp else if (profile.isCompactHeight) 44.dp else 52.dp
+  val leftShape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp, topEnd = 8.dp, bottomEnd = 8.dp)
+  val rightShape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 28.dp, bottomEnd = 28.dp)
+
   Row(
     modifier = modifier,
     horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -169,16 +180,17 @@ fun ExpressiveSplitActionButton(
     Surface(
       modifier = Modifier
         .testTag("split_primary_create_button")
-        .clip(RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp, topEnd = 8.dp, bottomEnd = 8.dp))
+        .adaptiveFocusableHighlight(leftShape, Color.White)
+        .clip(leftShape)
         .clickable(onClick = onPrimaryClick),
-      shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp, topEnd = 8.dp, bottomEnd = 8.dp),
+      shape = leftShape,
       color = MaterialTheme.colorScheme.primary,
       contentColor = MaterialTheme.colorScheme.onPrimary,
       shadowElevation = 4.dp,
     ) {
       Row(
         modifier = Modifier
-          .defaultMinSize(minHeight = 52.dp)
+          .defaultMinSize(minHeight = btnHeight)
           .padding(start = 18.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -191,6 +203,7 @@ fun ExpressiveSplitActionButton(
         Text(
           text = primaryLabel,
           style = MaterialTheme.typography.labelLarge,
+          maxLines = 1,
         )
       }
     }
@@ -198,15 +211,16 @@ fun ExpressiveSplitActionButton(
     Surface(
       modifier = Modifier
         .testTag("split_menu_create_button")
-        .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 28.dp, bottomEnd = 28.dp))
+        .adaptiveFocusableHighlight(rightShape, Color.White)
+        .clip(rightShape)
         .clickable(onClick = onMenuClick),
-      shape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 28.dp, bottomEnd = 28.dp),
+      shape = rightShape,
       color = MaterialTheme.colorScheme.primary,
       contentColor = MaterialTheme.colorScheme.onPrimary,
       shadowElevation = 4.dp,
     ) {
       Box(
-        modifier = Modifier.size(width = 48.dp, height = 52.dp),
+        modifier = Modifier.size(width = profile.minInteractiveTargetDp, height = btnHeight),
         contentAlignment = Alignment.Center,
       ) {
         Icon(
@@ -269,6 +283,7 @@ private fun SegmentIconButton(
   onClick: () -> Unit,
   tag: String,
 ) {
+  val profile = LocalAdaptiveWindowProfile.current
   val bg by animateColorAsState(
     targetValue = if (selected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
     animationSpec = ExpressiveMotion.effectsSpring(),
@@ -279,10 +294,13 @@ private fun SegmentIconButton(
     animationSpec = ExpressiveMotion.effectsSpring(),
     label = "segmentTint",
   )
+  val buttonSize = if (profile.isTelevision) 48.dp else 40.dp
   Box(
     modifier = Modifier
       .testTag(tag)
-      .size(40.dp)
+      .minimumInteractiveComponentSize()
+      .size(buttonSize)
+      .adaptiveFocusableHighlight(CircleShape)
       .clip(CircleShape)
       .background(bg)
       .clickable(onClick = onClick),

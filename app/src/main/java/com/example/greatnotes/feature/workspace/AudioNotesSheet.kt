@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -62,6 +64,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.greatnotes.core.adaptive.LocalAdaptiveWindowProfile
 import com.example.greatnotes.core.audio.AudioBookmark
 import com.example.greatnotes.core.audio.AudioBookmarkSerializer
 import com.example.greatnotes.core.audio.AudioPlaybackState
@@ -193,10 +196,14 @@ fun AudioNotesSheet(
     }
   }
 
+  val windowProfile = LocalAdaptiveWindowProfile.current
+  val maxRecordingListHeight = (windowProfile.heightDp * 0.44f).coerceIn(136f, 320f).dp
+
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .then(if (windowProfile.isCompactHeight) Modifier.verticalScroll(rememberScrollState()) else Modifier)
         .padding(horizontal = 20.dp)
         .padding(bottom = 28.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -317,7 +324,7 @@ fun AudioNotesSheet(
         LazyColumn(
           modifier = Modifier
             .fillMaxWidth()
-            .height(310.dp),
+            .heightIn(min = 120.dp, max = maxRecordingListHeight),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           items(displayedRecordings, key = { it.id }) { rec ->

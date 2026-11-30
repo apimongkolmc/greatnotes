@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.greatnotes.core.adaptive.LocalAdaptiveWindowProfile
 import com.example.greatnotes.core.backup.BackupManager
 import com.example.greatnotes.core.designsystem.ExpressiveMorphingChip
 import com.example.greatnotes.core.display.ExternalDisplayEngine
@@ -73,6 +74,7 @@ fun SettingsScreen(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
+  val windowProfile = LocalAdaptiveWindowProfile.current
   val scope = rememberCoroutineScope()
   var backupBusy by remember { mutableStateOf(false) }
   var backupStatusMessage by remember { mutableStateOf<String?>(null) }
@@ -319,6 +321,44 @@ fun SettingsScreen(
           }
         }
 
+        val lockScreenAvailable = ExternalDisplayEngine.isLockScreenAvailable(settings.externalDisplayMode)
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+              text = "Lock Screen",
+              style = MaterialTheme.typography.titleSmall,
+              color = if (lockScreenAvailable) {
+                MaterialTheme.colorScheme.onSurface
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+            )
+            Text(
+              text = if (lockScreenAvailable) {
+                "Keep the shared display frozen on the last rendered Greatnotes frame with a right-side FROZEN indicator when Greatnotes enters the background or you leave the editor."
+              } else {
+                "Not available in Duplicate mode (Duplicate mode mirrors the entire device screen)."
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = lockScreenAvailable && settings.castViewLockScreenEnabled,
+            onCheckedChange = { enabled ->
+              if (lockScreenAvailable) {
+                scope.launch { settingsRepository.setCastViewLockScreenEnabled(enabled) }
+              }
+            },
+            enabled = lockScreenAvailable,
+            modifier = Modifier.testTag("settings_cast_lock_screen_switch"),
+          )
+        }
+
         Text(
           text = "Cast View activates automatically when an external display or app screen share (\"${ExternalDisplayEngine.APP_SCREEN_SHARING_STATUS_NAME}\") connects. Preferred output: ${ExternalDisplayEngine.DEFAULT_PREFERRED_WIDTH} × ${ExternalDisplayEngine.DEFAULT_PREFERRED_HEIGHT} (16:9 Full HD), adapting to receiver capabilities without stretching.",
           style = MaterialTheme.typography.bodySmall,
@@ -333,6 +373,34 @@ fun SettingsScreen(
           Spacer(modifier = Modifier.size(6.dp))
           Text("Open Android Cast / Wireless Display Settings")
         }
+      }
+    }
+
+    // 2.9 Device, Display & Input Profile (Phones, Tablets, Foldables, Chromebooks, Android TVs)
+    item {
+      SettingsSectionCard(title = "Device, Display & Input Profile") {
+        Text(
+          text = "Detected Profile: ${windowProfile.formFactor.displayName} • Navigation: ${windowProfile.navigationLayout.name.replace('_', ' ')}",
+          style = MaterialTheme.typography.titleSmall,
+          color = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.testTag("settings_detected_form_factor"),
+        )
+        Text(
+          text = "Window Size Class: ${windowProfile.widthSizeClass.name} × ${windowProfile.heightSizeClass.name} (${windowProfile.widthDp.toInt()} × ${windowProfile.heightDp.toInt()} dp) • Aspect ${String.format(Locale.US, "%.2f", windowProfile.aspectRatio)}",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+          text = "Display Density: ${windowProfile.densityBucket.label.uppercase(Locale.US)} (${windowProfile.densityDpi} dpi, ${String.format(Locale.US, "%.2fx", windowProfile.densityScale)}) • Accessibility Font Scale: ${String.format(Locale.US, "%.2fx", windowProfile.fontScale)}",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.testTag("settings_detected_dpi_profile"),
+        )
+        Text(
+          text = "Keyboard, Trackpad & TV Remote Shortcuts: Ctrl+Z / Ctrl+Shift+Z (Undo/Redo), Ctrl++ / Ctrl+- / Ctrl+0 (Zoom), Ctrl+Scroll (Cursor Zoom), PageUp / PageDown or Ch+/Ch- (Page Nav), 1–7 (Pen & Tools), L (Lasso), F (Fit Page), D-Pad (Pan Canvas), Shift+D-Pad (Turn Page), Esc (Clear Selection).",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
       }
     }
 
@@ -481,7 +549,7 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-          text = "Greatnotes v1.0.0-prev3 • Offline-first local mode active (all notebooks, audio, and study data remain privately on your device).",
+          text = "Greatnotes v1.0.0-prev5 • Offline-first local mode active (all notebooks, audio, and study data remain privately on your device).",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

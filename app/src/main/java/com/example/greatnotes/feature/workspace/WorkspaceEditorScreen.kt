@@ -20,9 +20,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -42,12 +48,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import com.example.greatnotes.core.adaptive.LocalAdaptiveWindowProfile
+import com.example.greatnotes.core.adaptive.WorkspaceKeyShortcutResolver
+import com.example.greatnotes.core.adaptive.WorkspaceShortcutAction
 import com.example.greatnotes.core.display.ExternalDisplayFrameSnapshot
 import com.example.greatnotes.core.display.ExternalDisplayManager
 import com.example.greatnotes.core.display.LiveCanvasEditingOverlay
@@ -63,6 +73,7 @@ import com.example.greatnotes.core.model.PaperSize
 import com.example.greatnotes.core.model.PaperTemplateType
 import com.example.greatnotes.core.model.TextBoxObject
 import com.example.greatnotes.core.model.ToolbarDockPosition
+import com.example.greatnotes.core.model.ToolbarSection
 import com.example.greatnotes.core.rendering.AdjacentPageSnapshot
 import com.example.greatnotes.core.rendering.GreatnotesCanvasView
 import com.example.greatnotes.core.rendering.PageNavigationEngine
@@ -84,8 +95,14 @@ fun WorkspaceEditorScreen(
   viewModel: WorkspaceViewModel,
   onNavigateBackToLibrary: () -> Unit,
   modifier: Modifier = Modifier,
+  externalDisplayManager: ExternalDisplayManager = run {
+    val ctx = LocalContext.current
+    remember(ctx) { ExternalDisplayManager(ctx) }
+  },
 ) {
   val context = LocalContext.current
+  val windowProfile = LocalAdaptiveWindowProfile.current
+  val useInlineSidebar = isExpandedWidth || windowProfile.inlinePersistentSidebar
   var canvasViewRef by remember { mutableStateOf<GreatnotesCanvasView?>(null) }
   var lastBoundPageId by remember { mutableStateOf<String?>(null) }
   var showToolProperties by remember { mutableStateOf(false) }
@@ -111,7 +128,6 @@ fun WorkspaceEditorScreen(
   var showExternalDisplaySheet by remember { mutableStateOf(false) }
   var micPermissionDenied by remember { mutableStateOf(false) }
 
-  val externalDisplayManager = remember(context) { ExternalDisplayManager(context) }
   val externalDisplayState by externalDisplayManager.state.collectAsState()
   var liveEditingOverlay by remember { mutableStateOf(LiveCanvasEditingOverlay()) }
 
@@ -228,6 +244,131 @@ fun WorkspaceEditorScreen(
     ) to false
   }
 
+  val executeShortcutAction: (WorkspaceShortcutAction) -> Boolean = { action ->
+    val isEditingModalOpen = editingTextBox != null ||
+      editingImage != null ||
+      editingHyperlink != null ||
+      pendingHandwritingConversion != null ||
+      showSaveElementDialog
+    if (isEditingModalOpen) {
+      false
+    } else {
+      when (action) {
+        WorkspaceShortcutAction.Undo -> {
+          if (!uiState.isReadOnly && uiState.canUndo) {
+            viewModel.undo()
+            true
+          } else false
+        }
+        WorkspaceShortcutAction.Redo -> {
+          if (!uiState.isReadOnly && uiState.canRedo) {
+            viewModel.redo()
+            true
+          } else false
+        }
+        WorkspaceShortcutAction.NextPage -> {
+          if (!isWhiteboard && uiState.activePageIndex < uiState.pages.lastIndex) {
+            navigateToPagePreservingZoomAndPosition(uiState.activePageIndex + 1)
+            true
+          } else false
+        }
+        WorkspaceShortcutAction.PreviousPage -> {
+          if (!isWhiteboard && uiState.activePageIndex > 0) {
+            navigateToPagePreservingZoomAndPosition(uiState.activePageIndex - 1)
+            true
+          } else false
+        }
+        is WorkspaceShortcutAction.PanCanvas -> {
+          val canvas = canvasViewRef
+          if (canvas != null && !isTextDoc) {
+            canvas.panByDp(action.dxDp, action.dyDp)
+            true
+          } else false
+        }
+        WorkspaceShortcutAction.ZoomIn -> {
+          val canvas = canvasViewRef
+          if (canvas != null && !isTextDoc) {
+            canvas.zoomBy(1.18f)
+            true
+          } else false
+        }
+        WorkspaceShortcutAction.ZoomOut -> {
+          val canvas = canvasViewRef
+          if (canvas != null && !isTextDoc) {
+            canvas.zoomBy(0.85f)
+            true
+          } else false
+        }
+        WorkspaceShortcutAction.ZoomReset100 -> {
+          val canvas = canvasViewRef
+          if (canvas != null && !isTextDoc) {
+            canvas.setZoomScale(1.0f)
+            true
+          } else false
+        }
+        WorkspaceShortcutAction.ZoomFitPage -> {
+          val canvas = canvasViewRef
+          if (canvas != null && !isTextDoc) {
+            canvas.fitToPage()
+            true
+          } else false
+        }
+        is WorkspaceShortcutAction.SelectTool -> {
+          if (!isTextDoc && (!uiState.isReadOnly || action.tool == EditorTool.LASER)) {
+            if (action.tool == EditorTool.TEXT) {
+              viewModel.selectToolbarSection(ToolbarSection.UTILITIES)
+            } else if (action.tool != EditorTool.LASSO) {
+              viewModel.selectToolbarSection(ToolbarSection.PEN_AND_TOOLS)
+            }
+            viewModel.selectTool(action.tool)
+            showToolProperties = false
+            true
+          } else false
+        }
+        WorkspaceShortcutAction.TogglePageSidebar -> {
+          showPageSidebar = !showPageSidebar
+          true
+        }
+        WorkspaceShortcutAction.ToggleReadOnly -> {
+          showToolProperties = false
+          viewModel.toggleReadOnly()
+          true
+        }
+        WorkspaceShortcutAction.OpenExportShare -> {
+          if (uiState.activeDocument != null && !uiState.isExporting) {
+            showExportDialog = true
+            true
+          } else false
+        }
+        WorkspaceShortcutAction.OpenAudioRecording -> {
+          showAudioSheet = true
+          true
+        }
+        WorkspaceShortcutAction.OpenFlashcards -> {
+          showStudySheet = true
+          true
+        }
+        WorkspaceShortcutAction.ClearSelectionOrDismiss -> {
+          when {
+            showToolProperties -> {
+              showToolProperties = false
+              true
+            }
+            showPageSidebar -> {
+              showPageSidebar = false
+              true
+            }
+            !uiState.selection.isEmpty -> {
+              viewModel.clearSelection()
+              true
+            }
+            else -> false
+          }
+        }
+      }
+    }
+  }
+
   BackHandler {
     when {
       showExternalDisplaySheet -> showExternalDisplaySheet = false
@@ -246,9 +387,13 @@ fun WorkspaceEditorScreen(
   }
 
   DisposableEffect(externalDisplayManager) {
-    externalDisplayManager.startMonitoring(settings.externalDisplayMode)
+    externalDisplayManager.startMonitoring(
+      initialMode = settings.externalDisplayMode,
+      initialLockScreenEnabled = settings.castViewLockScreenEnabled,
+    )
+    externalDisplayManager.onEditorVisibilityChanged(true)
     onDispose {
-      externalDisplayManager.release()
+      externalDisplayManager.onEditorVisibilityChanged(false)
       viewModel.flushPendingSaves()
     }
   }
@@ -297,8 +442,16 @@ fun WorkspaceEditorScreen(
     )
   }
 
-  LaunchedEffect(externalFrameSnapshot, settings.externalDisplayMode) {
-    externalDisplayManager.updateFrame(externalFrameSnapshot, settings.externalDisplayMode)
+  LaunchedEffect(
+    externalFrameSnapshot,
+    settings.externalDisplayMode,
+    settings.castViewLockScreenEnabled,
+  ) {
+    externalDisplayManager.updateFrame(
+      snapshot = externalFrameSnapshot,
+      mode = settings.externalDisplayMode,
+      lockScreen = settings.castViewLockScreenEnabled,
+    )
   }
 
   LaunchedEffect(uiState.statusMessage) {
@@ -309,9 +462,17 @@ fun WorkspaceEditorScreen(
   }
 
   val surroundColor = MaterialTheme.colorScheme.surfaceContainerHigh.toArgb()
+  val horizontalSafeInsets = WindowInsets.displayCutout
+    .union(WindowInsets.navigationBars)
+    .only(WindowInsetsSides.Horizontal)
 
   Scaffold(
-    modifier = modifier.fillMaxSize(),
+    modifier = modifier
+      .fillMaxSize()
+      .onPreviewKeyEvent { keyEvent ->
+        val action = WorkspaceKeyShortcutResolver.resolveComposeKeyEvent(keyEvent)
+        if (action != null) executeShortcutAction(action) else false
+      },
     containerColor = MaterialTheme.colorScheme.surface,
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     topBar = {
@@ -386,9 +547,10 @@ fun WorkspaceEditorScreen(
     Row(
       modifier = Modifier
         .fillMaxSize()
-        .padding(innerPadding),
+        .padding(innerPadding)
+        .windowInsetsPadding(horizontalSafeInsets),
     ) {
-      if (isExpandedWidth) {
+      if (useInlineSidebar) {
         AnimatedVisibility(
           visible = showPageSidebar,
           enter = slideInHorizontally { -it } + fadeIn(),
@@ -541,6 +703,7 @@ fun WorkspaceEditorScreen(
                   liveEditingOverlay = overlay
                 }
                 canvasView.onTapeToggled = { tapeId -> viewModel.toggleTapeReveal(tapeId) }
+                canvasView.onShortcutAction = { action -> executeShortcutAction(action) }
                 canvasView.onTextBoxTapped = { box ->
                   if (!uiState.isReadOnly) {
                     editingTextBox = box to true
@@ -880,7 +1043,7 @@ fun WorkspaceEditorScreen(
           }
 
           // Compact-screen Slide-Over Page & Outline Sidebar Drawer
-          if (!isExpandedWidth) {
+          if (!useInlineSidebar) {
             androidx.compose.animation.AnimatedVisibility(
               visible = showPageSidebar,
               enter = slideInHorizontally { -it } + fadeIn(),
@@ -1081,9 +1244,14 @@ fun WorkspaceEditorScreen(
     ExternalDisplaySheet(
       displayState = externalDisplayState,
       selectedMode = settings.externalDisplayMode,
+      lockScreenEnabled = settings.castViewLockScreenEnabled,
       onSelectMode = { mode ->
         scope.launch { settingsRepository.setExternalDisplayMode(mode) }
         externalDisplayManager.updateMode(mode)
+      },
+      onToggleLockScreen = { enabled ->
+        scope.launch { settingsRepository.setCastViewLockScreenEnabled(enabled) }
+        externalDisplayManager.updateLockScreenEnabled(enabled)
       },
       onSelectDestination = { displayId ->
         externalDisplayManager.selectDestination(displayId)

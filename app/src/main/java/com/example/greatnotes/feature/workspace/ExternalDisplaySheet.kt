@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Settings
@@ -31,6 +32,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -61,12 +63,15 @@ import kotlin.math.roundToInt
 fun ExternalDisplaySheet(
   displayState: ExternalDisplayManagerState,
   selectedMode: ExternalDisplayMode,
+  lockScreenEnabled: Boolean,
   onSelectMode: (ExternalDisplayMode) -> Unit,
+  onToggleLockScreen: (Boolean) -> Unit,
   onSelectDestination: (Int) -> Unit,
   onRefreshDisplays: () -> Unit,
   onOpenSystemCastSettings: () -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val isLockScreenAvailable = ExternalDisplayEngine.isLockScreenAvailable(selectedMode)
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
       modifier = Modifier
@@ -236,6 +241,81 @@ fun ExternalDisplaySheet(
         }
       }
 
+      // Lock Screen Setting (Available in Default & Locked modes; NOT available in Duplicate mode)
+      Surface(
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("cast_view_lock_screen_card"),
+        shape = RoundedCornerShape(16.dp),
+        color = if (isLockScreenAvailable && lockScreenEnabled) {
+          MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+        } else {
+          MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(
+          width = 1.dp,
+          color = if (isLockScreenAvailable && lockScreenEnabled) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+          } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+          },
+        ),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Lock,
+            contentDescription = null,
+            tint = if (isLockScreenAvailable) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            },
+          )
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Lock Screen",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = if (isLockScreenAvailable) {
+                MaterialTheme.colorScheme.onSurface
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+            )
+            if (isLockScreenAvailable) {
+              Text(
+                text = "Keep the shared display showing only Greatnotes (freezing the last frame with a FROZEN badge on the right side) when you minimize Greatnotes, switch apps, or leave the editor.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            } else {
+              Text(
+                text = "Not available in Duplicate mode. Duplicate mode mirrors the entire device screen and follows normal Android screen-sharing behavior.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("cast_view_lock_screen_unavailable_note"),
+              )
+            }
+          }
+          Switch(
+            checked = isLockScreenAvailable && lockScreenEnabled,
+            onCheckedChange = { enabled ->
+              if (isLockScreenAvailable) {
+                onToggleLockScreen(enabled)
+              }
+            },
+            enabled = isLockScreenAvailable,
+            modifier = Modifier.testTag("cast_view_lock_screen_switch"),
+          )
+        }
+      }
+
       if (displayState.statusNote != null) {
         Surface(
           modifier = Modifier.fillMaxWidth(),
@@ -292,6 +372,11 @@ fun ExternalDisplaySheet(
           )
           Text(
             text = "• Resolution & Aspect Ratio: Targets 1920 × 1080 (16:9 Full HD) by default and adapts to the receiver's supported resolution while preserving document aspect ratio without stretching.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = "• Lock Screen & Background Lifecycle: In Default and Locked modes, enabling Lock Screen freezes the last rendered Greatnotes frame with a right-side FROZEN indicator when leaving the editor or backgrounding Greatnotes on presentation displays. When Lock Screen is disabled, Cast View suspends and clears its presentation surface in the background so no stale frame remains visible.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

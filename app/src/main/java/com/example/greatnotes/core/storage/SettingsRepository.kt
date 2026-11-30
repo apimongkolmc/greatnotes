@@ -50,6 +50,7 @@ data class GreatnotesSettings(
   val laserFadeDurationMs: Long = 1200L,
   val laserColorArgb: Long = 0xFFEF4444L,
   val externalDisplayMode: ExternalDisplayMode = ExternalDisplayMode.DEFAULT,
+  val castViewLockScreenEnabled: Boolean = false,
 )
 
 class SettingsRepository(private val dataStore: DataStore<Preferences>) {
@@ -80,6 +81,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     val LASER_FADE_DURATION_MS = longPreferencesKey("laser_fade_duration_ms")
     val LASER_COLOR_ARGB = longPreferencesKey("laser_color_argb")
     val EXTERNAL_DISPLAY_MODE = stringPreferencesKey("external_display_mode")
+    val CAST_VIEW_LOCK_SCREEN = booleanPreferencesKey("cast_view_lock_screen_enabled")
   }
 
   val settings: Flow<GreatnotesSettings> = dataStore.data.map { prefs ->
@@ -121,6 +123,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
       laserFadeDurationMs = (prefs[Keys.LASER_FADE_DURATION_MS] ?: 1200L).coerceIn(400L, 3500L),
       laserColorArgb = prefs[Keys.LASER_COLOR_ARGB] ?: 0xFFEF4444L,
       externalDisplayMode = ExternalDisplayMode.fromStoredName(prefs[Keys.EXTERNAL_DISPLAY_MODE]),
+      castViewLockScreenEnabled = prefs[Keys.CAST_VIEW_LOCK_SCREEN] ?: false,
     )
   }
 
@@ -206,5 +209,9 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
   suspend fun setExternalDisplayMode(mode: ExternalDisplayMode) {
     dataStore.edit { it[Keys.EXTERNAL_DISPLAY_MODE] = mode.name }
+  }
+
+  suspend fun setCastViewLockScreenEnabled(enabled: Boolean) {
+    dataStore.edit { it[Keys.CAST_VIEW_LOCK_SCREEN] = enabled }
   }
 }

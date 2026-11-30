@@ -73,7 +73,22 @@ data class ExternalDisplayFrameSnapshot(
   val hostCanvasHeightPx: Float = 0f,
   val laserTrail: List<LaserTrailPoint> = emptyList(),
   val laserFadeDurationMs: Long = 1400L,
-)
+  val isFrozen: Boolean = false,
+  val isSuspendedBlank: Boolean = false,
+) {
+  /**
+   * Produces an immutable frozen snapshot of the last successfully rendered Greatnotes frame
+   * for Cast View Lock Screen mode, stripping transient cursors/trails so the shared display
+   * stays completely static while Greatnotes is in the background.
+   */
+  fun toFrozenLockScreenSnapshot(): ExternalDisplayFrameSnapshot = copy(
+    payload = liveEditingOverlay.inProgressPayload ?: payload,
+    liveEditingOverlay = LiveCanvasEditingOverlay(),
+    laserTrail = emptyList(),
+    isFrozen = true,
+    isSuspendedBlank = false,
+  )
+}
 
 /**
  * Native Android secondary-display Presentation window (android.app.Presentation) for Cast View.
@@ -122,6 +137,14 @@ class GreatnotesPresentationDialog(
   ) {
     pageCanvasView.updateFrame(snapshot, mode)
   }
+
+  /**
+   * Clears the presentation surface buffer immediately before hiding/dismissing when Lock Screen
+   * is disabled so a stale notebook frame is never left visible.
+   */
+  fun clearSurface() {
+    pageCanvasView.clearSurface()
+  }
 }
 
 /**
@@ -161,6 +184,24 @@ private class ExternalPageCanvasView(context: Context) : View(context) {
     style = Paint.Style.FILL
   }
   private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+  private val frozenPillFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.FILL
+    color = Color.argb(216, 17, 24, 39)
+  }
+  private val frozenPillStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeWidth = 1.5f
+    color = Color.argb(145, 255, 255, 255)
+  }
+  private val frozenDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.FILL
+    color = Color.parseColor("#F59E0B")
+  }
+  private val frozenTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    color = Color.parseColor("#F9FAFB")
+    isFakeBoldText = true
+    letterSpacing = 0.08f
+  }
 
   fun updateFrame(
     snapshot: ExternalDisplayFrameSnapshot,
@@ -171,9 +212,19 @@ private class ExternalPageCanvasView(context: Context) : View(context) {
     invalidate()
   }
 
+  fun clearSurface() {
+    frame = ExternalDisplayFrameSnapshot(isSuspendedBlank = true)
+    invalidate()
+  }
+
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
     if (width <= 0 || height <= 0) return
+
+    if (frame.isSuspendedBlank) {
+      canvas.drawColor(matteSurroundColor)
+      return
+    }
 
     val transform = ExternalDisplayEngine.computePageTransform(
       displayWidthPx = width.toFloat(),
@@ -208,9 +259,14 @@ private class ExternalPageCanvasView(context: Context) : View(context) {
         mediaBaseDir = frame.mediaBaseDir,
         visibleWorldBounds = visibleBounds,
       )
-      drawLiveEditingOverlay(canvas, transform.scale)
-      drawLaserOverlay(canvas, transform.scale)
+      if (!frame.isFrozen) {
+        drawLiveEditingOverlay(canvas, transform.scale)
+        drawLaserOverlay(canvas, transform.scale)
+      }
       canvas.restore()
+      if (frame.isFrozen) {
+        drawFrozenIndicatorOnRight(canvas)
+      }
       return
     }
 
@@ -261,22 +317,69 @@ private class ExternalPageCanvasView(context: Context) : View(context) {
     )
 
     // Active wet-ink stroke, snapped shape preview, or live study tape drag inside page bounds
-    val overlay = frame.liveEditingOverlay
-    when {
-      overlay.snappedShapePreview != null -> CanvasObjectRenderer.drawShape(canvas, overlay.snappedShapePreview)
-      overlay.previewTapeStrip != null -> CanvasObjectRenderer.drawTapeStrip(canvas, overlay.previewTapeStrip)
-      overlay.wetInkStroke != null -> CanvasObjectRenderer.drawInkStroke(canvas, overlay.wetInkStroke)
+    if (!frame.isFrozen) {
+      val overlay = frame.liveEditingOverlay
+      when {
+        overlay.snappedShapePreview != null -> CanvasObjectRenderer.drawShape(canvas, overlay.snappedShapePreview)
+        overlay.previewTapeStrip != null -> CanvasObjectRenderer.drawTapeStrip(canvas, overlay.previewTapeStrip)
+        overlay.wetInkStroke != null -> CanvasObjectRenderer.drawInkStroke(canvas, overlay.wetInkStroke)
+      }
     }
 
     canvas.restore()
 
-    // Live Lasso marquee, selection bounding box & handles, and live eraser cursor
-    drawLiveInteractiveOverlays(canvas, transform.scale)
+    if (!frame.isFrozen) {
+      // Live Lasso marquee, selection bounding box & handles, and live eraser cursor
+      drawLiveInteractiveOverlays(canvas, transform.scale)
 
-    // Ephemeral Laser Pointer trail visible in Cast View
-    drawLaserOverlay(canvas, transform.scale)
+      // Ephemeral Laser Pointer trail visible in Cast View
+      drawLaserOverlay(canvas, transform.scale)
+    }
 
     canvas.restore()
+
+    if (frame.isFrozen) {
+      drawFrozenIndicatorOnRight(canvas)
+    }
+  }
+
+  /**
+   * Draws a small, unobtrusive `FROZEN` indicator pill on the right side of the shared screen
+   * while Lock Screen is active and Greatnotes is in the background or outside the editor.
+   */
+  private fun drawFrozenIndicatorOnRight(canvas: Canvas) {
+    val minDim = kotlin.math.min(width.toFloat(), height.toFloat()).coerceAtLeast(240f)
+    val scale = (minDim / 1080f).coerceIn(0.65f, 1.8f)
+    frozenTextPaint.textSize = 14f * scale
+    frozenPillStrokePaint.strokeWidth = (1.25f * scale).coerceAtLeast(1f)
+
+    val label = ExternalDisplayEngine.FROZEN_INDICATOR_LABEL
+    val labelWidth = frozenTextPaint.measureText(label)
+    val fontMetrics = frozenTextPaint.fontMetrics
+    val textHeight = (fontMetrics.descent - fontMetrics.ascent).coerceAtLeast(12f * scale)
+
+    val bounds = ExternalDisplayEngine.computeFrozenIndicatorBounds(
+      displayWidthPx = width.toFloat(),
+      displayHeightPx = height.toFloat(),
+      labelWidthPx = labelWidth,
+      textHeightPx = textHeight,
+    )
+
+    val cornerRadius = bounds.heightPx * 0.5f
+    val rect = RectF(bounds.leftPx, bounds.topPx, bounds.rightPx, bounds.bottomPx)
+    canvas.drawRoundRect(rect, cornerRadius, cornerRadius, frozenPillFillPaint)
+    canvas.drawRoundRect(rect, cornerRadius, cornerRadius, frozenPillStrokePaint)
+
+    val horizontalPadding = 16f * scale
+    val dotRadius = 4f * scale
+    val dotSpacing = 8f * scale
+    val dotCx = bounds.leftPx + horizontalPadding + dotRadius
+    val dotCy = bounds.centerY
+    canvas.drawCircle(dotCx, dotCy, dotRadius, frozenDotPaint)
+
+    val textX = dotCx + dotRadius + dotSpacing
+    val textBaselineY = bounds.centerY - (fontMetrics.ascent + fontMetrics.descent) * 0.5f
+    canvas.drawText(label, textX, textBaselineY, frozenTextPaint)
   }
 
   private fun drawLiveEditingOverlay(canvas: Canvas, vpScale: Float) {

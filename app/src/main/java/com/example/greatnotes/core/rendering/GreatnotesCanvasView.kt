@@ -9,9 +9,12 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import com.example.greatnotes.core.adaptive.WorkspaceKeyShortcutResolver
+import com.example.greatnotes.core.adaptive.WorkspaceShortcutAction
 import com.example.greatnotes.core.display.LiveCanvasEditingOverlay
 import com.example.greatnotes.core.handwriting.EditorTool
 import com.example.greatnotes.core.handwriting.EraserEngine
@@ -195,6 +198,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   var onCreateTextBoxAt: ((Float, Float) -> Unit)? = null
   var onHyperlinkActivated: ((HyperlinkObject) -> Unit)? = null
   var onTapeToggled: ((String) -> Unit)? = null
+  var onShortcutAction: ((WorkspaceShortcutAction) -> Unit)? = null
 
   private val holdToShapeRunnable = Runnable {
     if (isDrawingStroke && snappedPreviewShape == null && activePoints.size >= 6) {
@@ -490,6 +494,44 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     }
   }
 
+  /**
+   * Pans the canvas or scrolls pages by a device-independent dp delta (used by keyboard arrow keys
+   * and Android TV D-Pad navigation).
+   */
+  fun panByDp(dxDp: Float, dyDp: Float) {
+    if (width <= 0 || height <= 0) return
+    val density = resources.displayMetrics.density.coerceIn(0.75f, 4.0f)
+    val dxPx = dxDp * density
+    val dyPx = dyDp * density
+    applyPanStep(
+      dx = dxPx,
+      dy = dyPx,
+      totalDx = dxPx,
+      totalDy = dyPx,
+      evaluateEdgeOverscroll = false,
+    )
+    settleViewportWithinActivePageBounds()
+    onPagePanInteraction?.invoke()
+    invalidate()
+  }
+
+  override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+    val action = WorkspaceKeyShortcutResolver.resolveAndroidKeyDown(
+      keyCode = keyCode,
+      isCtrlOrMetaPressed = event.isCtrlPressed || event.isMetaPressed,
+      isShiftPressed = event.isShiftPressed,
+      isAltPressed = event.isAltPressed,
+    )
+    if (action != null) {
+      val handler = onShortcutAction
+      if (handler != null) {
+        handler(action)
+        return true
+      }
+    }
+    return super.onKeyDown(keyCode, event)
+  }
+
   override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
     super.onSizeChanged(w, h, oldw, oldh)
     if (w > 0 && h > 0) {
@@ -524,7 +566,20 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
       val hScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL)
       if (vScroll != 0f || hScroll != 0f) {
-        val scrollStepPx = 68f * resources.displayMetrics.density.coerceIn(1f, 3.5f)
+        // Ctrl + Mouse Wheel or Cmd + Trackpad scroll zooms smoothly around cursor position on Chromebooks/Desktops
+        val isCtrlOrMetaHeld = (event.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON)) != 0
+        if (isCtrlOrMetaHeld && abs(vScroll) > 0.01f) {
+          val zoomFactor = if (vScroll > 0f) 1.12f else 0.89f
+          val focusX = event.x.coerceIn(0f, width.toFloat())
+          val focusY = event.y.coerceIn(0f, height.toFloat())
+          viewport.zoomAround(zoomFactor, focusX, focusY)
+          onViewportChanged?.invoke(viewport.state)
+          onZoomInteraction?.invoke(viewport.state)
+          invalidate()
+          return true
+        }
+
+        val scrollStepPx = 68f * resources.displayMetrics.density.coerceIn(0.75f, 4.0f)
         val (dx, dy) = if (!isInfiniteCanvas && pageNavigationDirection == PageNavigationDirection.HORIZONTAL && abs(hScroll) < 0.01f) {
           // Map standard vertical mouse wheel to horizontal page scroll when Horizontal navigation is configured
           (vScroll * scrollStepPx) to 0f
@@ -590,12 +645,16 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       return true
     }
 
+    val isMouseSecondaryOrMiddleButton = toolType == MotionEvent.TOOL_TYPE_MOUSE &&
+      ((event.buttonState and MotionEvent.BUTTON_SECONDARY) != 0 ||
+        (event.buttonState and MotionEvent.BUTTON_TERTIARY) != 0)
     val effectiveTool = if (isStylusEraserEnd) EditorTool.ERASER else activeTool
     // Laser Pointer never mutates permanent content, so allow it even during Read-Only viewing.
     val allowToolInReadOnly = effectiveTool == EditorTool.LASER
     val touchOutsidePaperForPan = actionMasked == MotionEvent.ACTION_DOWN &&
       shouldPanFromMarginOrBezel(event, effectiveTool, isStylus || isStylusEraserEnd)
     val shouldPanInstead = (isReadOnly && !allowToolInReadOnly) ||
+      isMouseSecondaryOrMiddleButton ||
       shouldRejectAsPalm(event, isStylus || isStylusEraserEnd) ||
       touchOutsidePaperForPan
 
@@ -783,7 +842,8 @@ class GreatnotesCanvasView(context: Context) : View(context) {
 
     val sinceStylusMs = System.currentTimeMillis() - lastStylusTimeMs
     if (lastStylusTimeMs > 0L && sinceStylusMs < 750L) return true
-    if (event.touchMajor > 95f) return true
+    val palmTouchMajorThresholdPx = 38f * resources.displayMetrics.density.coerceIn(0.75f, 4.0f)
+    if (event.touchMajor > palmTouchMajorThresholdPx) return true
     return false
   }
 

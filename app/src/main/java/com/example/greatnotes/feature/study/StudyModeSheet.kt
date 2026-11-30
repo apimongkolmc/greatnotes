@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -58,6 +59,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.greatnotes.core.adaptive.LocalAdaptiveWindowProfile
+import com.example.greatnotes.core.adaptive.adaptiveFocusableHighlight
 import com.example.greatnotes.core.storage.FlashcardEntity
 import com.example.greatnotes.core.storage.StudyDeckEntity
 import com.example.greatnotes.core.study.Sm2Scheduler
@@ -126,10 +129,14 @@ fun StudyModeSheet(
     inStudySession = true
   }
 
+  val windowProfile = LocalAdaptiveWindowProfile.current
+  val maxCardListHeight = (windowProfile.heightDp * 0.36f).coerceIn(120f, 260f).dp
+
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .then(if (windowProfile.isCompactHeight || inStudySession) Modifier.verticalScroll(rememberScrollState()) else Modifier)
         .padding(horizontal = 20.dp)
         .padding(bottom = 28.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -365,7 +372,7 @@ fun StudyModeSheet(
             LazyColumn(
               modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 260.dp),
+                .heightIn(min = 100.dp, max = maxCardListHeight),
               verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               items(deckCards, key = { it.id }) { card ->
@@ -539,6 +546,7 @@ private fun StudySessionView(
   onRate: (FlashcardEntity, StudyRating) -> Unit,
   onRestart: () -> Unit,
 ) {
+  val windowProfile = LocalAdaptiveWindowProfile.current
   Row(
     modifier = Modifier.fillMaxWidth(),
     verticalAlignment = Alignment.CenterVertically,
@@ -609,7 +617,8 @@ private fun StudySessionView(
   Surface(
     modifier = Modifier
       .fillMaxWidth()
-      .heightIn(min = 210.dp)
+      .heightIn(min = if (windowProfile.isCompactHeight) 148.dp else 210.dp)
+      .adaptiveFocusableHighlight(RoundedCornerShape(26.dp))
       .clickable { onFlip() }
       .testTag("study_flashcard_surface"),
     shape = RoundedCornerShape(26.dp),

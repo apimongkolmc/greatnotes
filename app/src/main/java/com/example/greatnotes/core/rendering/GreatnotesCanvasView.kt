@@ -15,6 +15,8 @@ import android.view.View
 import com.example.greatnotes.core.handwriting.EditorTool
 import com.example.greatnotes.core.handwriting.EraserEngine
 import com.example.greatnotes.core.handwriting.EraserMode
+import com.example.greatnotes.core.handwriting.LaserTrailPoint
+import com.example.greatnotes.core.handwriting.LaserTrailPruner
 import com.example.greatnotes.core.handwriting.LassoEngine
 import com.example.greatnotes.core.handwriting.LassoMode
 import com.example.greatnotes.core.handwriting.SelectionFilter
@@ -27,9 +29,11 @@ import com.example.greatnotes.core.handwriting.WritingGestureDetector
 import com.example.greatnotes.core.handwriting.WritingGestureResult
 import com.example.greatnotes.core.handwriting.toExplicitShapeType
 import com.example.greatnotes.core.model.CanvasRect
+import com.example.greatnotes.core.model.EdgeDragDirection
 import com.example.greatnotes.core.model.HyperlinkObject
 import com.example.greatnotes.core.model.InkStroke
 import com.example.greatnotes.core.model.PageContentPayload
+import com.example.greatnotes.core.model.PageNavigationDirection
 import com.example.greatnotes.core.model.PalmRejectionSensitivity
 import com.example.greatnotes.core.model.PaperSize
 import com.example.greatnotes.core.model.PaperTemplateType
@@ -73,7 +77,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   private var backgroundPageBitmap: Bitmap? = null
   private var mediaBaseDir: File? = null
   private var cachedLayerBitmap: Bitmap? = null
-  private val cachedBitmapScale: Float = 1.5f
+  private var cachedBitmapScale: Float = 1.5f
   private var cacheDirty: Boolean = true
 
   // Active wet-ink state
@@ -102,14 +106,25 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   private var lastRotateAngleDeg: Float = 0f
   private var transformDidMutate: Boolean = false
 
-  // Pan & tap state
+  // Pan, directional page swipe & edge-drag state
   private var isPanning: Boolean = false
+  private var isMultiTouchPanning: Boolean = false
+  private var didScaleDuringMultiTouch: Boolean = false
   private var panDownX: Float = 0f
   private var panDownY: Float = 0f
   private var panMovedDistance: Float = 0f
   private var lastPanX: Float = 0f
   private var lastPanY: Float = 0f
+  private var multiPanStartX: Float = 0f
+  private var multiPanStartY: Float = 0f
+  private var activeEdgeDragDirection: EdgeDragDirection = EdgeDragDirection.NONE
+  private var activeEdgeDragProgress: Float = 0f
   private var lastStylusTimeMs: Long = 0L
+
+  // Inline Laser Pointer ephemeral state (page-space coordinates, never saved)
+  private var isLaserActive: Boolean = false
+  private val laserTrail = ArrayList<LaserTrailPoint>(192)
+  private var lastEmittedLaserEmpty: Boolean = true
 
   // Study Tape drag state
   private var isDrawingTape: Boolean = false
@@ -132,6 +147,10 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   var activeTool: EditorTool = EditorTool.PEN
   var activeColorArgb: Long = 0xFF171A21L
   var tapeColorArgb: Long = ToolColorPresets.tapeColors[0]
+  var laserColorArgb: Long = ToolColorPresets.laserColors[0]
+  var laserFadeDurationMs: Long = 1400L
+  var pageNavigationDirection: PageNavigationDirection = PageNavigationDirection.HORIZONTAL
+  var canCreatePageByEdgeDrag: Boolean = true
   var activeStrokeWidthPt: Float = 2.6f
   var activeShapeMode: ShapeCreationMode = ShapeCreationMode.AUTO_RECOGNIZE
   var shapeFillEnabled: Boolean = false
@@ -153,6 +172,12 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   var onPayloadMutated: ((before: PageContentPayload, after: PageContentPayload, label: String) -> Unit)? = null
   var onSelectionChanged: ((SelectionState) -> Unit)? = null
   var onViewportChanged: ((ViewportState) -> Unit)? = null
+  var onZoomInteraction: ((ViewportState) -> Unit)? = null
+  var onPageNavigationGesture: ((Int) -> Unit)? = null
+  var onPagePanInteraction: (() -> Unit)? = null
+  var onEdgeDragProgress: ((EdgeDragDirection, Float) -> Unit)? = null
+  var onEdgeDragCommit: ((EdgeDragDirection) -> Unit)? = null
+  var onLaserTrailUpdated: ((List<LaserTrailPoint>) -> Unit)? = null
   var onTextBoxTapped: ((TextBoxObject) -> Unit)? = null
   var onCreateTextBoxAt: ((Float, Float) -> Unit)? = null
   var onHyperlinkActivated: ((HyperlinkObject) -> Unit)? = null
@@ -195,13 +220,40 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     color = Color.argb(34, 31, 77, 216)
   }
 
+  private val laserGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeCap = Paint.Cap.ROUND
+    strokeJoin = Paint.Join.ROUND
+  }
+
+  private val laserCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeCap = Paint.Cap.ROUND
+    strokeJoin = Paint.Join.ROUND
+  }
+
+  private val laserDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.FILL
+  }
+
+  private val whiteboardGridPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+  private val whiteboardOriginPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
   private val scaleDetector = ScaleGestureDetector(
     context,
     object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+      override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+        didScaleDuringMultiTouch = true
+        resetEdgeDragPreview()
+        return true
+      }
+
       override fun onScale(detector: ScaleGestureDetector): Boolean {
-        if (isDrawingStroke) cancelActiveGesture()
+        didScaleDuringMultiTouch = true
+        if (isDrawingStroke || isLaserActive) cancelActiveGesture()
         viewport.zoomAround(detector.scaleFactor, detector.focusX, detector.focusY)
         onViewportChanged?.invoke(viewport.state)
+        onZoomInteraction?.invoke(viewport.state)
         invalidate()
         return true
       }
@@ -284,6 +336,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
         viewport.fitToPage(width.toFloat(), height.toFloat(), pageWidthPt, pageHeightPt)
         hasInitializedViewport = true
         onViewportChanged?.invoke(viewport.state)
+        onZoomInteraction?.invoke(viewport.state)
         invalidate()
       }
     }
@@ -299,6 +352,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       }
       hasInitializedViewport = true
       onViewportChanged?.invoke(viewport.state)
+      onZoomInteraction?.invoke(viewport.state)
       invalidate()
     }
   }
@@ -308,6 +362,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       viewport.centerOnOrigin(width.toFloat(), height.toFloat(), scale = 1f)
       hasInitializedViewport = true
       onViewportChanged?.invoke(viewport.state)
+      onZoomInteraction?.invoke(viewport.state)
       invalidate()
     }
   }
@@ -320,6 +375,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
         viewport.fitToWidth(width.toFloat(), height.toFloat(), pageWidthPt, pageHeightPt)
         hasInitializedViewport = true
         onViewportChanged?.invoke(viewport.state)
+        onZoomInteraction?.invoke(viewport.state)
         invalidate()
       }
     }
@@ -329,6 +385,16 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     if (width > 0 && height > 0) {
       viewport.zoomAround(factor, width / 2f, height / 2f)
       onViewportChanged?.invoke(viewport.state)
+      onZoomInteraction?.invoke(viewport.state)
+      invalidate()
+    }
+  }
+
+  fun setZoomScale(targetScale: Float) {
+    if (width > 0 && height > 0) {
+      viewport.setScaleAround(targetScale, width / 2f, height / 2f)
+      onViewportChanged?.invoke(viewport.state)
+      onZoomInteraction?.invoke(viewport.state)
       invalidate()
     }
   }
@@ -371,9 +437,9 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       return true
     }
 
-    // Two-finger gesture always pans/zooms
+    // Two-finger gesture always pans/zooms or performs directional page navigation
     if (event.pointerCount > 1) {
-      if (isDrawingStroke || isDrawingTape || isErasing || lassoDragMode != LassoDragMode.NONE) {
+      if (isDrawingStroke || isDrawingTape || isErasing || isLaserActive || lassoDragMode != LassoDragMode.NONE) {
         cancelActiveGesture()
       }
       handleMultiTouchPan(event)
@@ -381,13 +447,17 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     }
 
     val effectiveTool = if (isStylusEraserEnd) EditorTool.ERASER else activeTool
-    val shouldPanInstead = isReadOnly ||
-      effectiveTool == EditorTool.PAN ||
+    // Laser Pointer never mutates permanent content, so allow it even during Read-Only viewing.
+    val allowToolInReadOnly = effectiveTool == EditorTool.LASER
+    val shouldPanInstead = (isReadOnly && !allowToolInReadOnly) ||
       shouldRejectAsPalm(event, isStylus || isStylusEraserEnd)
 
     when (actionMasked) {
       MotionEvent.ACTION_DOWN -> {
         parent?.requestDisallowInterceptTouchEvent(true)
+        didScaleDuringMultiTouch = false
+        isMultiTouchPanning = false
+        resetEdgeDragPreview()
         if (shouldPanInstead) {
           isPanning = true
           panDownX = event.x
@@ -402,15 +472,8 @@ class GreatnotesCanvasView(context: Context) : View(context) {
             EditorTool.LASSO -> startLassoInteraction(event)
             EditorTool.TEXT -> handleTextToolTap(event)
             EditorTool.TAPE -> startTapeInteraction(event)
+            EditorTool.LASER -> startLaserPointer(event)
             EditorTool.PEN, EditorTool.PENCIL, EditorTool.HIGHLIGHTER, EditorTool.SHAPE -> startDrawing(event)
-            EditorTool.PAN -> {
-              isPanning = true
-              panDownX = event.x
-              panDownY = event.y
-              panMovedDistance = 0f
-              lastPanX = event.x
-              lastPanY = event.y
-            }
           }
         }
       }
@@ -421,6 +484,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
           isDrawingStroke -> continueDrawing(event)
           isDrawingTape -> continueTapeInteraction(event)
           isErasing -> continueErasing(event)
+          isLaserActive -> continueLaserPointer(event)
           lassoDragMode != LassoDragMode.NONE -> continueLassoInteraction(event)
           isPanning -> {
             val dx = event.x - lastPanX
@@ -430,6 +494,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
             lastPanY = event.y
             viewport.panBy(dx, dy)
             onViewportChanged?.invoke(viewport.state)
+            evaluateEdgeDragOverscroll(event.x - panDownX, event.y - panDownY)
             invalidate()
           }
         }
@@ -440,18 +505,25 @@ class GreatnotesCanvasView(context: Context) : View(context) {
           isDrawingStroke -> finishDrawing(event)
           isDrawingTape -> finishTapeInteraction(event)
           isErasing -> finishErasing()
+          isLaserActive -> finishLaserPointer()
           lassoDragMode != LassoDragMode.NONE -> finishLassoInteraction()
+          isMultiTouchPanning -> {
+            finishPanNavigationOrEdgeDrag(
+              totalDx = lastPanX - multiPanStartX,
+              totalDy = lastPanY - multiPanStartY,
+              allowSwipe = !didScaleDuringMultiTouch,
+            )
+          }
           isPanning && panMovedDistance < 14f -> {
             val px = viewport.screenToPageX(event.x)
             val py = viewport.screenToPageY(event.y)
-            // First check Study Tape tap so users can peel/hide answers in Pan or Read-Only mode
+            // First check Study Tape tap so users can peel/hide answers in Read-Only / palm-pan mode
             val hitTape = pagePayload.tapes.lastOrNull {
               StrokeGeometry.rectHitTest(StrokeGeometry.tapeBounds(it), px, py, tolerancePt = 6f)
             }
             if (hitTape != null) {
               onTapeToggled?.invoke(hitTape.id)
             } else {
-              // Check hyperlink activation on clean tap while panning or in Read-Only mode
               val hitLink = pagePayload.hyperlinks.lastOrNull {
                 StrokeGeometry.rectHitTest(StrokeGeometry.hyperlinkBounds(it), px, py, tolerancePt = 6f)
               }
@@ -460,8 +532,17 @@ class GreatnotesCanvasView(context: Context) : View(context) {
               }
             }
           }
+          isPanning -> {
+            finishPanNavigationOrEdgeDrag(
+              totalDx = event.x - panDownX,
+              totalDy = event.y - panDownY,
+              allowSwipe = !didScaleDuringMultiTouch,
+            )
+          }
         }
         isPanning = false
+        isMultiTouchPanning = false
+        didScaleDuringMultiTouch = false
       }
     }
     return true
@@ -482,23 +563,222 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     when (event.actionMasked) {
       MotionEvent.ACTION_POINTER_DOWN -> {
         isPanning = true
-        lastPanX = centroidX(event)
-        lastPanY = centroidY(event)
+        isMultiTouchPanning = true
+        val cx = centroidX(event)
+        val cy = centroidY(event)
+        lastPanX = cx
+        lastPanY = cy
+        multiPanStartX = cx
+        multiPanStartY = cy
+        resetEdgeDragPreview()
       }
       MotionEvent.ACTION_MOVE -> {
         val cx = centroidX(event)
         val cy = centroidY(event)
-        if (isPanning) {
+        if (isPanning && !scaleDetector.isInProgress) {
           viewport.panBy(cx - lastPanX, cy - lastPanY)
           onViewportChanged?.invoke(viewport.state)
+          if (!didScaleDuringMultiTouch) {
+            evaluateEdgeDragOverscroll(cx - multiPanStartX, cy - multiPanStartY)
+          }
           invalidate()
         }
         lastPanX = cx
         lastPanY = cy
       }
-      MotionEvent.ACTION_POINTER_UP -> isPanning = false
+      MotionEvent.ACTION_POINTER_UP -> {
+        if (event.pointerCount <= 2) {
+          finishPanNavigationOrEdgeDrag(
+            totalDx = lastPanX - multiPanStartX,
+            totalDy = lastPanY - multiPanStartY,
+            allowSwipe = !didScaleDuringMultiTouch,
+          )
+          isPanning = false
+          isMultiTouchPanning = false
+        }
+      }
     }
   }
+
+  private fun evaluateEdgeDragOverscroll(totalDx: Float, totalDy: Float) {
+    if (isInfiniteCanvas || !canCreatePageByEdgeDrag || width <= 0 || height <= 0) return
+    val thresholdPx = 150f * resources.displayMetrics.density.coerceIn(1f, 3f) * 0.55f
+    val pageRightScreen = viewport.pageToScreenX(pageWidthPt)
+    val pageBottomScreen = viewport.pageToScreenY(pageHeightPt)
+    val overscrollRight = (width - pageRightScreen)
+    val overscrollBottom = (height - pageBottomScreen)
+
+    val (dir, progress) = when {
+      // Overscrolling past right edge -> create page to the right
+      overscrollRight > 48f && abs(totalDx) > abs(totalDy) * 1.25f -> {
+        EdgeDragDirection.RIGHT to ((overscrollRight - 48f) / thresholdPx).coerceIn(0f, 1.25f)
+      }
+      // Overscrolling past bottom edge -> create page below
+      overscrollBottom > 48f && abs(totalDy) > abs(totalDx) * 1.25f -> {
+        EdgeDragDirection.DOWN to ((overscrollBottom - 48f) / thresholdPx).coerceIn(0f, 1.25f)
+      }
+      else -> EdgeDragDirection.NONE to 0f
+    }
+
+    if (dir != activeEdgeDragDirection || abs(progress - activeEdgeDragProgress) > 0.02f) {
+      activeEdgeDragDirection = dir
+      activeEdgeDragProgress = progress
+      onEdgeDragProgress?.invoke(dir, progress)
+    }
+  }
+
+  private fun resetEdgeDragPreview() {
+    if (activeEdgeDragDirection != EdgeDragDirection.NONE || activeEdgeDragProgress != 0f) {
+      activeEdgeDragDirection = EdgeDragDirection.NONE
+      activeEdgeDragProgress = 0f
+      onEdgeDragProgress?.invoke(EdgeDragDirection.NONE, 0f)
+    }
+  }
+
+  private fun finishPanNavigationOrEdgeDrag(totalDx: Float, totalDy: Float, allowSwipe: Boolean) {
+    val commitDir = activeEdgeDragDirection
+    val commitProgress = activeEdgeDragProgress
+    resetEdgeDragPreview()
+
+    if (!allowSwipe || isInfiniteCanvas) return
+
+    if (commitDir != EdgeDragDirection.NONE && commitProgress >= 1.0f) {
+      onEdgeDragCommit?.invoke(commitDir)
+      return
+    }
+
+    val swipeThresholdPx = 110f * resources.displayMetrics.density.coerceIn(1f, 3f) * 0.65f
+    val fitScale = if (width > 0 && height > 0 && pageWidthPt > 0f && pageHeightPt > 0f) {
+      min((width - 96f).coerceAtLeast(64f) / pageWidthPt, (height - 96f).coerceAtLeast(64f) / pageHeightPt)
+    } else 1f
+    val nearFitZoom = viewport.state.scale <= fitScale * 1.35f
+
+    if (nearFitZoom) {
+      when (pageNavigationDirection) {
+        PageNavigationDirection.HORIZONTAL -> {
+          if (abs(totalDx) >= swipeThresholdPx && abs(totalDx) > abs(totalDy) * 1.4f) {
+            onPageNavigationGesture?.invoke(if (totalDx < 0f) 1 else -1)
+            return
+          }
+        }
+        PageNavigationDirection.VERTICAL -> {
+          if (abs(totalDy) >= swipeThresholdPx && abs(totalDy) > abs(totalDx) * 1.4f) {
+            onPageNavigationGesture?.invoke(if (totalDy < 0f) 1 else -1)
+            return
+          }
+        }
+      }
+    }
+
+    if (hypot(totalDx, totalDy) > 36f) {
+      onPagePanInteraction?.invoke()
+    }
+  }
+
+  // region Inline Laser Pointer (Ephemeral Page-Space Trail)
+  private fun startLaserPointer(event: MotionEvent) {
+    isLaserActive = true
+    val now = System.currentTimeMillis()
+    val px = viewport.screenToPageX(event.x)
+    val py = viewport.screenToPageY(event.y)
+    appendLaserSample(LaserTrailPoint(px, py, now, laserColorArgb, isStrokeBreak = true))
+    notifyLaserTrailChanged()
+    postInvalidateOnAnimation()
+  }
+
+  private fun continueLaserPointer(event: MotionEvent) {
+    val now = System.currentTimeMillis()
+    for (h in 0 until event.historySize) {
+      val hx = viewport.screenToPageX(event.getHistoricalX(h))
+      val hy = viewport.screenToPageY(event.getHistoricalY(h))
+      appendLaserSample(LaserTrailPoint(hx, hy, now, laserColorArgb, isStrokeBreak = false))
+    }
+    val px = viewport.screenToPageX(event.x)
+    val py = viewport.screenToPageY(event.y)
+    appendLaserSample(LaserTrailPoint(px, py, now, laserColorArgb, isStrokeBreak = false))
+    notifyLaserTrailChanged()
+    postInvalidateOnAnimation()
+  }
+
+  private fun finishLaserPointer() {
+    isLaserActive = false
+    postInvalidateOnAnimation()
+  }
+
+  private fun appendLaserSample(sample: LaserTrailPoint) {
+    laserTrail.add(sample)
+    if (laserTrail.size > 360) {
+      laserTrail.subList(0, laserTrail.size - 360).clear()
+    }
+  }
+
+  private fun notifyLaserTrailChanged() {
+    val empty = laserTrail.isEmpty()
+    if (!empty || !lastEmittedLaserEmpty) {
+      lastEmittedLaserEmpty = empty
+      onLaserTrailUpdated?.invoke(laserTrail.toList())
+    }
+  }
+
+  private fun drawLaserOverlay(canvas: Canvas, vpScale: Float) {
+    if (laserTrail.isEmpty()) return
+    val now = System.currentTimeMillis()
+    val kept = LaserTrailPruner.pruneExpired(laserTrail, now, laserFadeDurationMs)
+    if (kept.size != laserTrail.size) {
+      laserTrail.clear()
+      laserTrail.addAll(kept)
+      notifyLaserTrailChanged()
+    }
+    if (laserTrail.isEmpty()) return
+
+    val baseScale = vpScale.coerceAtLeast(0.35f)
+    val glowWidth = (14f / baseScale).coerceIn(5f, 24f)
+    val coreWidth = (4.5f / baseScale).coerceIn(2f, 9f)
+
+    for (i in 1 until laserTrail.size) {
+      val prev = laserTrail[i - 1]
+      val curr = laserTrail[i]
+      if (curr.isStrokeBreak) continue
+      val alphaNorm = LaserTrailPruner.alphaForPoint(curr, now, laserFadeDurationMs)
+      if (alphaNorm <= 0.01f) continue
+
+      val baseColor = curr.colorArgb.toInt()
+      val r = Color.red(baseColor)
+      val g = Color.green(baseColor)
+      val b = Color.blue(baseColor)
+
+      laserGlowPaint.color = Color.argb((alphaNorm * 92f).toInt().coerceIn(0, 255), r, g, b)
+      laserGlowPaint.strokeWidth = glowWidth * (0.45f + 0.55f * alphaNorm)
+      canvas.drawLine(prev.pageX, prev.pageY, curr.pageX, curr.pageY, laserGlowPaint)
+
+      laserCorePaint.color = Color.argb((alphaNorm * 245f).toInt().coerceIn(0, 255), r, g, b)
+      laserCorePaint.strokeWidth = coreWidth * (0.5f + 0.5f * alphaNorm)
+      canvas.drawLine(prev.pageX, prev.pageY, curr.pageX, curr.pageY, laserCorePaint)
+    }
+
+    val head = laserTrail.last()
+    val headAlpha = LaserTrailPruner.alphaForPoint(head, now, laserFadeDurationMs)
+    if (headAlpha > 0.02f) {
+      val baseColor = head.colorArgb.toInt()
+      val r = Color.red(baseColor)
+      val g = Color.green(baseColor)
+      val b = Color.blue(baseColor)
+      val haloRadius = (12f / baseScale).coerceIn(5f, 20f)
+      val dotRadius = (4.5f / baseScale).coerceIn(2.2f, 8f)
+
+      laserDotPaint.color = Color.argb((headAlpha * 110f).toInt().coerceIn(0, 255), r, g, b)
+      canvas.drawCircle(head.pageX, head.pageY, haloRadius, laserDotPaint)
+
+      laserDotPaint.color = Color.argb((headAlpha * 255f).toInt().coerceIn(0, 255), r, g, b)
+      canvas.drawCircle(head.pageX, head.pageY, dotRadius, laserDotPaint)
+
+      laserDotPaint.color = Color.argb((headAlpha * 240f).toInt().coerceIn(0, 255), 255, 255, 255)
+      canvas.drawCircle(head.pageX, head.pageY, dotRadius * 0.45f, laserDotPaint)
+    }
+
+    postInvalidateOnAnimation()
+  }
+  // endregion
 
   private fun centroidX(event: MotionEvent): Float {
     var sum = 0f
@@ -762,7 +1042,8 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     val processedPoints = if (strokeTool == StrokeToolType.HIGHLIGHTER && straightLineHighlighter && activePoints.size >= 2) {
       listOf(activePoints.first(), activePoints.last())
     } else {
-      StrokeGeometry.smoothPoints(activePoints, strokeSmoothing)
+      val smoothed = StrokeGeometry.smoothPoints(activePoints, strokeSmoothing)
+      StrokeGeometry.compressStrokePoints(smoothed, tolerancePt = 0.18f)
     }
 
     val stroke = InkStroke(
@@ -1008,6 +1289,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     removeCallbacks(holdToShapeRunnable)
     isDrawingStroke = false
     isDrawingTape = false
+    isLaserActive = false
     activePointerId = MotionEvent.INVALID_POINTER_ID
     activePoints.clear()
     snappedPreviewShape = null
@@ -1025,6 +1307,8 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     lassoBeforePayload = null
     lassoPoints.clear()
     isPanning = false
+    isMultiTouchPanning = false
+    resetEdgeDragPreview()
   }
 
   private fun activeEditorToolAsStrokeTool(): StrokeToolType = when (activeTool) {
@@ -1044,6 +1328,13 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     )
 
   private fun ensureCommittedBitmapCache() {
+    val desiredScale = when {
+      viewport.state.scale >= 2.2f -> 2.0f
+      else -> 1.5f
+    }
+    if (abs(cachedBitmapScale - desiredScale) > 0.1f && !isDrawingStroke && !isErasing && lassoDragMode == LassoDragMode.NONE) {
+      cachedBitmapScale = desiredScale
+    }
     val targetW = (pageWidthPt * cachedBitmapScale).toInt().coerceIn(64, 2048)
     val targetH = (pageHeightPt * cachedBitmapScale).toInt().coerceIn(64, 2048)
     val current = cachedLayerBitmap
@@ -1059,7 +1350,13 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       val offCanvas = Canvas(bmp)
       offCanvas.save()
       offCanvas.scale(targetW / pageWidthPt, targetH / pageHeightPt)
-      CanvasObjectRenderer.drawPageObjects(offCanvas, pagePayload, mediaBaseDir)
+      CanvasObjectRenderer.drawPageObjects(
+        canvas = offCanvas,
+        payload = pagePayload,
+        mediaBaseDir = mediaBaseDir,
+        pageWidthPt = pageWidthPt,
+        pageHeightPt = pageHeightPt,
+      )
       offCanvas.restore()
       cacheDirty = false
     }
@@ -1081,34 +1378,34 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     val startY = floor(topPt / step) * step
     val isDarkPaper = Color.red(paperColorArgb.toInt()) < 90
     val lineColor = if (isDarkPaper) Color.argb(46, 226, 232, 240) else Color.argb(44, 72, 85, 112)
-    val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = lineColor
-      strokeWidth = (1f / vpScale).coerceIn(0.6f, 3.2f)
-    }
+    whiteboardGridPaint.reset()
+    whiteboardGridPaint.isAntiAlias = true
+    whiteboardGridPaint.color = lineColor
+    whiteboardGridPaint.strokeWidth = (1f / vpScale).coerceIn(0.6f, 3.2f)
 
     when (templateId) {
       PaperTemplateType.GRID.id, PaperTemplateType.SMALL_GRID.id, PaperTemplateType.GRAPH_ENGINEERING.id -> {
         var x = startX
         while (x <= rightPt) {
-          canvas.drawLine(x, topPt, x, bottomPt, gridPaint)
+          canvas.drawLine(x, topPt, x, bottomPt, whiteboardGridPaint)
           x += step
         }
         var y = startY
         while (y <= bottomPt) {
-          canvas.drawLine(leftPt, y, rightPt, y, gridPaint)
+          canvas.drawLine(leftPt, y, rightPt, y, whiteboardGridPaint)
           y += step
         }
       }
       PaperTemplateType.BLANK.id -> Unit
       else -> {
         // Default crisp dot grid across infinite world space
-        gridPaint.style = Paint.Style.FILL
+        whiteboardGridPaint.style = Paint.Style.FILL
         val dotRadius = (1.6f / vpScale).coerceIn(1.0f, 4.0f)
         var y = startY
         while (y <= bottomPt) {
           var x = startX
           while (x <= rightPt) {
-            canvas.drawCircle(x, y, dotRadius, gridPaint)
+            canvas.drawCircle(x, y, dotRadius, whiteboardGridPaint)
             x += step
           }
           y += step
@@ -1117,13 +1414,13 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     }
 
     // Subtle origin crosshair at (0, 0) for spatial orientation
-    val originPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = if (isDarkPaper) Color.argb(95, 148, 163, 184) else Color.argb(82, 31, 77, 216)
-      strokeWidth = (1.4f / vpScale).coerceIn(0.9f, 3.5f)
-    }
+    whiteboardOriginPaint.reset()
+    whiteboardOriginPaint.isAntiAlias = true
+    whiteboardOriginPaint.color = if (isDarkPaper) Color.argb(95, 148, 163, 184) else Color.argb(82, 31, 77, 216)
+    whiteboardOriginPaint.strokeWidth = (1.4f / vpScale).coerceIn(0.9f, 3.5f)
     val arm = 18f / vpScale.coerceAtLeast(0.25f)
-    canvas.drawLine(-arm, 0f, arm, 0f, originPaint)
-    canvas.drawLine(0f, -arm, 0f, arm, originPaint)
+    canvas.drawLine(-arm, 0f, arm, 0f, whiteboardOriginPaint)
+    canvas.drawLine(0f, -arm, 0f, arm, whiteboardOriginPaint)
   }
 
   private fun drawActiveWetInk(canvas: Canvas) {
@@ -1162,7 +1459,18 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       canvas.scale(vp.scale, vp.scale)
 
       drawInfiniteWhiteboardBackground(canvas, vp.scale)
-      CanvasObjectRenderer.drawPageObjects(canvas, pagePayload, mediaBaseDir)
+      val visibleBounds = CanvasRect(
+        left = viewport.screenToPageX(0f),
+        top = viewport.screenToPageY(0f),
+        right = viewport.screenToPageX(width.toFloat()),
+        bottom = viewport.screenToPageY(height.toFloat()),
+      )
+      CanvasObjectRenderer.drawPageObjects(
+        canvas = canvas,
+        payload = pagePayload,
+        mediaBaseDir = mediaBaseDir,
+        visibleWorldBounds = visibleBounds,
+      )
       drawActiveWetInk(canvas)
 
       if (lassoDragMode == LassoDragMode.SELECTING && lassoPoints.size >= 2) {
@@ -1180,6 +1488,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
         canvas.drawCircle(eraserCursorX, eraserCursorY, eraserRadiusPt, eraserCursorFillPaint)
         canvas.drawCircle(eraserCursorX, eraserCursorY, eraserRadiusPt, eraserCursorPaint)
       }
+      drawLaserOverlay(canvas, vp.scale)
 
       canvas.restore()
       return
@@ -1248,6 +1557,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       canvas.drawCircle(eraserCursorX, eraserCursorY, eraserRadiusPt, eraserCursorFillPaint)
       canvas.drawCircle(eraserCursorX, eraserCursorY, eraserRadiusPt, eraserCursorPaint)
     }
+    drawLaserOverlay(canvas, vp.scale)
 
     canvas.restore()
   }

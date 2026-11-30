@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Star
@@ -116,6 +117,7 @@ fun LibraryScreen(
   var renameFolderTarget by remember { mutableStateOf<FolderEntity?>(null) }
   var deleteFolderTarget by remember { mutableStateOf<FolderEntity?>(null) }
   var renameDocTarget by remember { mutableStateOf<DocumentEntity?>(null) }
+  var changeCoverDocTarget by remember { mutableStateOf<DocumentEntity?>(null) }
   var moveDocTarget by remember { mutableStateOf<DocumentEntity?>(null) }
   var infoDocTarget by remember { mutableStateOf<DocumentEntity?>(null) }
   var permDeleteDocTarget by remember { mutableStateOf<DocumentEntity?>(null) }
@@ -406,7 +408,7 @@ fun LibraryScreen(
           LibrarySection.SHARED -> Triple(
             Icons.Rounded.FolderShared,
             "No shared documents yet",
-            "Greatnotes runs local-first offline. Export and sharing capabilities arrive in Stages 5–6.",
+            "Export or share any notebook as PDF or PNG from its top bar to see it listed here.",
           )
           LibrarySection.FAVORITES -> Triple(
             Icons.Rounded.Star,
@@ -510,6 +512,7 @@ fun LibraryScreen(
                   if (uiState.section != LibrarySection.TRASH) onOpenDocument(doc.id)
                 },
                 onRename = { renameDocTarget = doc },
+                onChangeCover = { changeCoverDocTarget = doc },
                 onDuplicate = { viewModel.duplicateDocument(doc.id) },
                 onMove = { moveDocTarget = doc },
                 onToggleFavorite = { viewModel.toggleDocumentFavorite(doc.id) },
@@ -554,6 +557,7 @@ fun LibraryScreen(
                 if (uiState.section != LibrarySection.TRASH) onOpenDocument(doc.id)
               },
               onRename = { renameDocTarget = doc },
+              onChangeCover = { changeCoverDocTarget = doc },
               onDuplicate = { viewModel.duplicateDocument(doc.id) },
               onMove = { moveDocTarget = doc },
               onToggleFavorite = { viewModel.toggleDocumentFavorite(doc.id) },
@@ -624,6 +628,17 @@ fun LibraryScreen(
       onConfirm = { newTitle ->
         viewModel.renameDocument(target.id, newTitle)
         renameDocTarget = null
+      },
+    )
+  }
+
+  changeCoverDocTarget?.let { target ->
+    ChangeCoverDialog(
+      document = target,
+      onDismiss = { changeCoverDocTarget = null },
+      onSelectCover = { newCoverId ->
+        viewModel.updateDocumentCover(target.id, newCoverId)
+        changeCoverDocTarget = null
       },
     )
   }
@@ -767,6 +782,7 @@ private fun DocumentGridCard(
   isTrashMode: Boolean,
   onClick: () -> Unit,
   onRename: () -> Unit,
+  onChangeCover: () -> Unit,
   onDuplicate: () -> Unit,
   onMove: () -> Unit,
   onToggleFavorite: () -> Unit,
@@ -900,6 +916,7 @@ private fun DocumentGridCard(
             isTrashMode = isTrashMode,
             onDismiss = { menuExpanded = false },
             onRename = { menuExpanded = false; onRename() },
+            onChangeCover = { menuExpanded = false; onChangeCover() },
             onDuplicate = { menuExpanded = false; onDuplicate() },
             onMove = { menuExpanded = false; onMove() },
             onToggleFavorite = { menuExpanded = false; onToggleFavorite() },
@@ -968,6 +985,7 @@ private fun DocumentListRow(
   isTrashMode: Boolean,
   onClick: () -> Unit,
   onRename: () -> Unit,
+  onChangeCover: () -> Unit,
   onDuplicate: () -> Unit,
   onMove: () -> Unit,
   onToggleFavorite: () -> Unit,
@@ -1020,6 +1038,7 @@ private fun DocumentListRow(
           isTrashMode = isTrashMode,
           onDismiss = { menuExpanded = false },
           onRename = { menuExpanded = false; onRename() },
+          onChangeCover = { menuExpanded = false; onChangeCover() },
           onDuplicate = { menuExpanded = false; onDuplicate() },
           onMove = { menuExpanded = false; onMove() },
           onToggleFavorite = { menuExpanded = false; onToggleFavorite() },
@@ -1083,6 +1102,7 @@ private fun DocumentActionMenu(
   isTrashMode: Boolean,
   onDismiss: () -> Unit,
   onRename: () -> Unit,
+  onChangeCover: () -> Unit,
   onDuplicate: () -> Unit,
   onMove: () -> Unit,
   onToggleFavorite: () -> Unit,
@@ -1108,6 +1128,11 @@ private fun DocumentActionMenu(
         text = { Text("Rename") },
         leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
         onClick = onRename,
+      )
+      DropdownMenuItem(
+        text = { Text("Change Cover") },
+        leadingIcon = { Icon(Icons.Rounded.Palette, contentDescription = null) },
+        onClick = onChangeCover,
       )
       DropdownMenuItem(
         text = { Text("Duplicate") },

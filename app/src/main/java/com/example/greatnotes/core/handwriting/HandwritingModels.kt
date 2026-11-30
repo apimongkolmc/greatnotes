@@ -17,7 +17,42 @@ enum class EditorTool(val label: String) {
   TEXT("Text"),
   TAPE("Tape"),
   LASSO("Lasso"),
-  PAN("Pan"),
+  LASER("Laser Pointer"),
+}
+
+/**
+ * Ephemeral page-space point emitted by the inline Laser Pointer tool.
+ * Never persisted into [com.example.greatnotes.core.model.PageContentPayload] or exports.
+ */
+data class LaserTrailPoint(
+  val pageX: Float,
+  val pageY: Float,
+  val timestampMs: Long,
+  val colorArgb: Long,
+  val isStrokeBreak: Boolean = false,
+)
+
+/**
+ * Pure-Kotlin helper that prunes expired laser trail samples and computes normalized fade alpha.
+ */
+object LaserTrailPruner {
+  const val MIN_FADE_MS = 500L
+  const val MAX_FADE_MS = 3000L
+
+  fun pruneExpired(
+    points: List<LaserTrailPoint>,
+    nowMs: Long,
+    fadeDurationMs: Long,
+  ): List<LaserTrailPoint> {
+    val safeFade = fadeDurationMs.coerceIn(MIN_FADE_MS, MAX_FADE_MS)
+    return points.filter { nowMs - it.timestampMs <= safeFade }
+  }
+
+  fun alphaForPoint(point: LaserTrailPoint, nowMs: Long, fadeDurationMs: Long): Float {
+    val safeFade = fadeDurationMs.coerceIn(MIN_FADE_MS, MAX_FADE_MS)
+    val age = (nowMs - point.timestampMs).coerceAtLeast(0L)
+    return (1f - age.toFloat() / safeFade.toFloat()).coerceIn(0f, 1f)
+  }
 }
 
 enum class EraserMode(val label: String) {
@@ -119,6 +154,15 @@ object ToolColorPresets {
     0xFFD97706L, // Amber Tape
     0xFFBE123CL, // Berry Tape
     0xFF15803DL, // Sage Tape
+  )
+
+  val laserColors: List<Long> = listOf(
+    0xFFEF4444L, // Crimson Laser
+    0xFFF97316L, // Solar Amber
+    0xFF22C55EL, // Emerald Beam
+    0xFF3B82F6L, // Cobalt Beam
+    0xFFA855F7L, // Ultraviolet Beam
+    0xFFEC4899L, // Magenta Beam
   )
 
   val penThicknessPresets: List<Float> = listOf(1.6f, 2.8f, 5.2f)

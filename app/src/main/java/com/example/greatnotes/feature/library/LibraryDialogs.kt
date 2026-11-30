@@ -513,3 +513,69 @@ private fun InfoRow(label: String, value: String) {
     Text(value, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
   }
 }
+
+@Composable
+fun ChangeCoverDialog(
+  document: DocumentEntity,
+  onDismiss: () -> Unit,
+  onSelectCover: (String) -> Unit,
+) {
+  var selectedCoverId by remember(document.id) { mutableStateOf(document.coverId) }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    shape = MaterialTheme.shapes.large,
+    title = { Text("Change Cover", style = MaterialTheme.typography.headlineSmall) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+          text = "Pick a notebook cover color for \"${document.title}\".",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          GreatnotesCoverPalette.covers.forEach { (id, argb) ->
+            val selected = selectedCoverId == id
+            Box(
+              modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(Color(argb))
+                .border(
+                  width = if (selected) 3.dp else 1.dp,
+                  color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                  shape = CircleShape,
+                )
+                .clickable { selectedCoverId = id }
+                .testTag("change_cover_swatch_$id"),
+              contentAlignment = Alignment.Center,
+            ) {
+              if (selected) {
+                Icon(
+                  imageVector = Icons.Rounded.Check,
+                  contentDescription = "Selected cover $id",
+                  tint = Color.White,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = { onSelectCover(selectedCoverId) },
+        modifier = Modifier.testTag("confirm_change_cover_button"),
+      ) {
+        Text("Apply Cover")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Cancel") }
+    },
+  )
+}
+

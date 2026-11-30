@@ -16,6 +16,7 @@ import com.example.greatnotes.core.rendering.CanvasObjectRenderer
 import com.example.greatnotes.core.rendering.PaperTemplateRenderer
 import com.example.greatnotes.core.storage.PageEntity
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -23,6 +24,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 data class PdfPageDim(
   val pageIndex: Int,
@@ -36,31 +38,86 @@ data class PdfPageDim(
  */
 object PdfEngine {
 
+  const val MAX_SUPPORTED_PDF_PAGES = 500
+
   private val renderMutex = Mutex()
-  private val bitmapCache = object : LruCache<String, Bitmap>(16) {}
+  private val maxCacheKb: Int = run {
+    val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
+    min(maxMemoryKb / 8, 48 * 1024).coerceAtLeast(8 * 1024)
+  }
+  private val bitmapCache = object : LruCache<String, Bitmap>(maxCacheKb) {
+    override fun sizeOf(key: String, value: Bitmap): Int =
+      (value.allocationByteCount / 1024).coerceAtLeast(1)
+  }
+
+  fun clearMemoryCache() {
+    bitmapCache.evictAll()
+  }
+
+  /**
+   * Computes aspect-ratio-preserving pixel dimensions clamped within [minDimensionPx]..[maxDimensionPx]
+   * so large or extreme-aspect PDF/whiteboard pages never exhaust memory or stretch during export.
+   */
+  fun clampExportDimensions(
+    widthPt: Float,
+    heightPt: Float,
+    scale: Float,
+    maxDimensionPx: Int = 2400,
+    minDimensionPx: Int = 64,
+  ): Pair<Int, Int> {
+    val safeW = widthPt.coerceAtLeast(1f)
+    val safeH = heightPt.coerceAtLeast(1f)
+    val safeScale = scale.coerceIn(0.1f, 6f)
+    val rawW = safeW * safeScale
+    val rawH = safeH * safeScale
+    val maxRaw = max(rawW, rawH).coerceAtLeast(1f)
+    val clampRatio = min(1f, maxDimensionPx.toFloat() / maxRaw)
+    val targetW = (rawW * clampRatio).roundToInt().coerceIn(minDimensionPx, maxDimensionPx)
+    val targetH = (rawH * clampRatio).roundToInt().coerceIn(minDimensionPx, maxDimensionPx)
+    return targetW to targetH
+  }
 
   suspend fun inspectPdf(pdfFile: File): Result<List<PdfPageDim>> = withContext(Dispatchers.IO) {
     renderMutex.withLock {
       runCatching {
         if (!pdfFile.exists() || pdfFile.length() == 0L) {
-          error("PDF file is empty or unreadable.")
+          throw IllegalStateException("PDF file is empty or unreadable.")
         }
         val dims = mutableListOf<PdfPageDim>()
-        ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-          PdfRenderer(pfd).use { renderer ->
-            if (renderer.pageCount <= 0) error("PDF contains no pages.")
-            for (i in 0 until renderer.pageCount) {
-              renderer.openPage(i).use { page ->
-                dims.add(
-                  PdfPageDim(
-                    pageIndex = i,
-                    widthPt = page.width.toFloat().coerceAtLeast(72f),
-                    heightPt = page.height.toFloat().coerceAtLeast(72f),
-                  ),
+        try {
+          ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            PdfRenderer(pfd).use { renderer ->
+              if (renderer.pageCount <= 0) {
+                throw IllegalStateException("This PDF contains no pages.")
+              }
+              if (renderer.pageCount > MAX_SUPPORTED_PDF_PAGES) {
+                throw IllegalStateException(
+                  "This PDF has ${renderer.pageCount} pages, which exceeds the $MAX_SUPPORTED_PDF_PAGES-page offline import limit.",
                 )
+              }
+              for (i in 0 until renderer.pageCount) {
+                renderer.openPage(i).use { page ->
+                  dims.add(
+                    PdfPageDim(
+                      pageIndex = i,
+                      widthPt = page.width.toFloat().coerceIn(72f, 4096f),
+                      heightPt = page.height.toFloat().coerceIn(72f, 4096f),
+                    ),
+                  )
+                }
               }
             }
           }
+        } catch (sec: SecurityException) {
+          throw IllegalStateException(
+            "This PDF is password-protected or encrypted and cannot be opened.",
+            sec,
+          )
+        } catch (io: IOException) {
+          throw IllegalStateException(
+            "This PDF file is corrupted or uses an unsupported format.",
+            io,
+          )
         }
         dims
       }
@@ -88,11 +145,13 @@ object PdfEngine {
           PdfRenderer(pfd).use { renderer ->
             if (pageIndex !in 0 until renderer.pageCount) return@runCatching null
             renderer.openPage(pageIndex).use { page ->
-              val rawW = (page.width * scale).toInt().coerceAtLeast(64)
-              val rawH = (page.height * scale).toInt().coerceAtLeast(64)
-              val ratio = min(1f, maxDimensionPx.toFloat() / max(rawW, rawH).toFloat())
-              val targetW = (rawW * ratio).toInt().coerceAtLeast(64)
-              val targetH = (rawH * ratio).toInt().coerceAtLeast(64)
+              val (targetW, targetH) = clampExportDimensions(
+                widthPt = page.width.toFloat(),
+                heightPt = page.height.toFloat(),
+                scale = scale,
+                maxDimensionPx = maxDimensionPx,
+                minDimensionPx = 64,
+              )
 
               val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
               bmp.eraseColor(Color.WHITE)
@@ -223,8 +282,13 @@ object PdfEngine {
     scale: Float = 2.0f,
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
-      val targetW = (page.widthPt * scale).toInt().coerceIn(256, 2400)
-      val targetH = (page.heightPt * scale).toInt().coerceIn(256, 2400)
+      val (targetW, targetH) = clampExportDimensions(
+        widthPt = page.widthPt,
+        heightPt = page.heightPt,
+        scale = scale,
+        maxDimensionPx = 2400,
+        minDimensionPx = 256,
+      )
       val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
       val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
       try {

@@ -17,6 +17,9 @@ import com.example.greatnotes.core.handwriting.ClipboardPayload
 import com.example.greatnotes.core.handwriting.DocumentHistoryManager
 import com.example.greatnotes.core.handwriting.EditorTool
 import com.example.greatnotes.core.handwriting.EraserMode
+import com.example.greatnotes.core.handwriting.HandwritingRecognitionResult
+import com.example.greatnotes.core.handwriting.HandwritingRecognizer
+import com.example.greatnotes.core.handwriting.LaserTrailPoint
 import com.example.greatnotes.core.handwriting.LassoEngine
 import com.example.greatnotes.core.handwriting.LassoMode
 import com.example.greatnotes.core.handwriting.LayerAction
@@ -25,12 +28,16 @@ import com.example.greatnotes.core.handwriting.SelectionFilter
 import com.example.greatnotes.core.handwriting.SelectionState
 import com.example.greatnotes.core.handwriting.ShapeCreationMode
 import com.example.greatnotes.core.handwriting.ToolColorPresets
+import com.example.greatnotes.core.model.ContextualBottomBarMode
+import com.example.greatnotes.core.model.ContextualBottomBarStateMachine
+import com.example.greatnotes.core.model.EdgeDragDirection
 import com.example.greatnotes.core.model.HyperlinkObject
 import com.example.greatnotes.core.model.ImageObject
 import com.example.greatnotes.core.model.OpenTabSession
 import com.example.greatnotes.core.model.PageContentPayload
 import com.example.greatnotes.core.model.SaveStatus
 import com.example.greatnotes.core.model.TextBoxObject
+import com.example.greatnotes.core.model.ToolbarSection
 import com.example.greatnotes.core.model.TypedBlock
 import com.example.greatnotes.core.model.ViewportState
 import com.example.greatnotes.core.pdf.PdfEngine
@@ -52,6 +59,7 @@ import com.example.greatnotes.core.typedoc.TypedDocumentHelper
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,6 +85,10 @@ data class WorkspaceUiState(
   val loadError: String? = null,
   val isReadOnly: Boolean = false,
   val activeTool: EditorTool = EditorTool.PEN,
+  val lastNonLassoTool: EditorTool = EditorTool.PEN,
+  val activeToolbarSection: ToolbarSection = ToolbarSection.PEN_AND_TOOLS,
+  val contextualBarMode: ContextualBottomBarMode = ContextualBottomBarMode.HIDDEN,
+  val liveLaserTrail: List<LaserTrailPoint> = emptyList(),
   val penColorArgb: Long = ToolColorPresets.penColors[0],
   val pencilColorArgb: Long = 0xFF3A4150L,
   val highlighterColorArgb: Long = ToolColorPresets.highlighterColors[0],
@@ -179,10 +191,12 @@ class WorkspaceViewModel(
     get() = featureRepository.fileStore.baseDir
 
   private val historyManager = DocumentHistoryManager(maxDepthPerDocument = 100)
+  private val contextualBarMachine = ContextualBottomBarStateMachine()
   private val loadedPagePayloads = LinkedHashMap<String, PageContentPayload>(24, 0.75f, true)
   private var pagesObserverJob: Job? = null
   private var outlineObserverJob: Job? = null
   private var audioObserverJob: Job? = null
+  private var contextualBarHideJob: Job? = null
   private var pendingJumpPageId: String? = null
 
   init {
@@ -368,16 +382,20 @@ class WorkspaceViewModel(
     }
   }
 
-  fun selectPage(index: Int) {
+  fun selectPage(index: Int, revealContextualBar: Boolean = true) {
     val pages = _uiState.value.pages
     if (index !in pages.indices) return
     val prevPage = _uiState.value.activePage
+    if (revealContextualBar) {
+      triggerPageNavBar()
+    }
     viewModelScope.launch {
       if (prevPage != null) autoSaveCoordinator.flushPage(prevPage.id)
       _uiState.update { state ->
         state.copy(
           activePageIndex = index,
           selection = SelectionState(),
+          liveLaserTrail = emptyList(),
           openTabs = state.openTabs.map { tab ->
             if (tab.documentId == state.activeDocumentId) tab.copy(activePageIndex = index) else tab
           },
@@ -387,15 +405,99 @@ class WorkspaceViewModel(
     }
   }
 
+  fun navigatePageByDelta(delta: Int) {
+    val target = _uiState.value.activePageIndex + delta
+    if (target in _uiState.value.pages.indices) {
+      selectPage(target, revealContextualBar = true)
+    } else {
+      triggerPageNavBar()
+    }
+  }
+
   fun jumpToPageNumber(pageNumberOneBased: Int) {
     val pages = _uiState.value.pages
     if (pages.isEmpty()) return
-    selectPage((pageNumberOneBased - 1).coerceIn(0, pages.lastIndex))
+    selectPage((pageNumberOneBased - 1).coerceIn(0, pages.lastIndex), revealContextualBar = true)
   }
 
   fun jumpToPageById(pageId: String) {
     val idx = _uiState.value.pages.indexOfFirst { it.id == pageId }
-    if (idx >= 0) selectPage(idx)
+    if (idx >= 0) selectPage(idx, revealContextualBar = true)
+  }
+  // endregion
+
+  // region Stage 4 Chrome: Section Bar, Contextual Bottom Bar, Laser Trail & Edge-Drag Creation
+  fun selectToolbarSection(section: ToolbarSection) {
+    // Switching section preserves the currently selected tool!
+    _uiState.update { it.copy(activeToolbarSection = section) }
+  }
+
+  fun toggleLassoTool() {
+    _uiState.update { state ->
+      if (state.activeTool == EditorTool.LASSO) {
+        val restore = state.lastNonLassoTool.takeIf { it != EditorTool.LASSO } ?: EditorTool.PEN
+        state.copy(activeTool = restore, selection = SelectionState())
+      } else {
+        state.copy(
+          activeTool = EditorTool.LASSO,
+          lastNonLassoTool = state.activeTool,
+        )
+      }
+    }
+  }
+
+  fun triggerPageNavBar() {
+    val mode = contextualBarMachine.onPageNavigationInteraction(System.currentTimeMillis())
+    _uiState.update { it.copy(contextualBarMode = mode) }
+    scheduleContextualBarAutoHide()
+  }
+
+  fun triggerZoomBar() {
+    val mode = contextualBarMachine.onZoomInteraction(System.currentTimeMillis())
+    _uiState.update { it.copy(contextualBarMode = mode) }
+    scheduleContextualBarAutoHide()
+  }
+
+  fun notifyContextualBarInteraction() {
+    val mode = contextualBarMachine.onUndoRedoInteraction(System.currentTimeMillis())
+    if (mode != ContextualBottomBarMode.HIDDEN) {
+      _uiState.update { it.copy(contextualBarMode = mode) }
+      scheduleContextualBarAutoHide()
+    }
+  }
+
+  fun hideContextualBar() {
+    contextualBarHideJob?.cancel()
+    contextualBarMachine.hide()
+    _uiState.update { it.copy(contextualBarMode = ContextualBottomBarMode.HIDDEN) }
+  }
+
+  private fun scheduleContextualBarAutoHide() {
+    contextualBarHideJob?.cancel()
+    contextualBarHideJob = viewModelScope.launch {
+      delay(contextualBarMachine.autoHideDelayMs)
+      val next = contextualBarMachine.evaluateTimeout(System.currentTimeMillis())
+      _uiState.update { it.copy(contextualBarMode = next) }
+    }
+  }
+
+  fun updateLiveLaserTrail(points: List<LaserTrailPoint>) {
+    if (_uiState.value.liveLaserTrail != points) {
+      _uiState.update { it.copy(liveLaserTrail = points) }
+    }
+  }
+
+  fun createPageFromEdgeDrag(direction: EdgeDragDirection) {
+    if (direction == EdgeDragDirection.NONE) return
+    val docId = _uiState.value.activeDocumentId ?: return
+    val insertIdx = (_uiState.value.activePageIndex + 1).coerceAtMost(_uiState.value.pages.size)
+    viewModelScope.launch {
+      autoSaveCoordinator.flushAll()
+      val newPage = repository.addPageToDocument(docId, insertIdx, null, null) ?: return@launch
+      selectPage(newPage.pageIndex, revealContextualBar = true)
+      val directionLabel = if (direction == EdgeDragDirection.RIGHT) "to the right" else "below"
+      showMessage("Created page ${newPage.pageIndex + 1} $directionLabel")
+    }
   }
   // endregion
 
@@ -404,6 +506,7 @@ class WorkspaceViewModel(
     _uiState.update { state ->
       state.copy(
         activeTool = tool,
+        lastNonLassoTool = if (tool != EditorTool.LASSO) tool else state.lastNonLassoTool,
         selection = if (tool == EditorTool.LASSO) state.selection else SelectionState(),
       )
     }
@@ -484,12 +587,14 @@ class WorkspaceViewModel(
   }
 
   fun undo() {
+    notifyContextualBarInteraction()
     val docId = _uiState.value.activeDocumentId ?: return
     val cmd = historyManager.undo(docId) ?: return
     applyHistoryPayload(docId, cmd.pageId, cmd.before, "Undid: ${cmd.description}")
   }
 
   fun redo() {
+    notifyContextualBarInteraction()
     val docId = _uiState.value.activeDocumentId ?: return
     val cmd = historyManager.redo(docId) ?: return
     applyHistoryPayload(docId, cmd.pageId, cmd.after, "Redid: ${cmd.description}")
@@ -711,11 +816,13 @@ class WorkspaceViewModel(
   }
 
   fun renameOutlineItem(itemId: String, newTitle: String) {
-    viewModelScope.launch { featureRepository.renameOutlineItem(itemId, newTitle) }
+    val docId = _uiState.value.activeDocumentId
+    viewModelScope.launch { featureRepository.renameOutlineItem(itemId, newTitle, docId) }
   }
 
   fun deleteOutlineItem(itemId: String) {
-    viewModelScope.launch { featureRepository.deleteOutlineItem(itemId) }
+    val docId = _uiState.value.activeDocumentId
+    viewModelScope.launch { featureRepository.deleteOutlineItem(itemId, docId) }
   }
 
   fun importCustomTemplate(context: Context, uri: Uri, name: String, applyToPageId: String? = null) {
@@ -891,6 +998,58 @@ class WorkspaceViewModel(
     }
   }
 
+  fun shareCurrentPageAsPng(context: Context) {
+    val doc = _uiState.value.activeDocument ?: return
+    val page = _uiState.value.activePage ?: return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isExporting = true) }
+      autoSaveCoordinator.flushPage(page.id)
+      val payload = _uiState.value.activePageContent ?: repository.readPageContent(page).getOrNull()
+      val sourcePdf = featureRepository.resolveSourcePdfFile(doc)
+      val customTpl = _uiState.value.templates.firstOrNull { it.id == page.templateId && !it.isBuiltIn }
+        ?.let { featureRepository.resolveTemplateFile(it) }
+
+      val result = runCatching {
+        val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val safeName = doc.title.replace(Regex("[^a-zA-Z0-9._ -]"), "_").ifBlank { "Greatnotes_Document" }
+        val outFile = File(exportsDir, "${safeName}_page_${page.pageIndex + 1}.png")
+        outFile.outputStream().use { out ->
+          PdfEngine.exportPageToPng(
+            outputStream = out,
+            page = page,
+            payload = payload,
+            sourcePdfFile = sourcePdf,
+            customTemplateFile = customTpl,
+            mediaBaseDir = mediaBaseDir,
+          ).getOrThrow()
+        }
+
+        repository.markDocumentShared(doc.id)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+          type = "image/png"
+          putExtra(Intent.EXTRA_STREAM, uri)
+          putExtra(Intent.EXTRA_SUBJECT, "${doc.title} — Page ${page.pageIndex + 1}")
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(shareIntent, "Share Page ${page.pageIndex + 1}").apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+      }
+
+      _uiState.update {
+        it.copy(
+          isExporting = false,
+          statusMessage = result.fold(
+            onSuccess = { "Opened Share Sheet for Page ${page.pageIndex + 1}" },
+            onFailure = { err -> err.localizedMessage ?: "Unable to share page image" },
+          ),
+        )
+      }
+    }
+  }
+
   fun createQuickStickyNote(x: Float, y: Float, colorArgb: Long = 0xFFFEF08AL): TextBoxObject {
     val existing = _uiState.value.activePageContent
     val nextZ = (existing?.let { LassoEngine.maxZIndex(it) } ?: 0) + 1
@@ -1008,6 +1167,43 @@ class WorkspaceViewModel(
     historyManager.record(docId, PageMutationCommand(page.id, "Change layer order", before, after))
     applyPayloadLocally(page, after, docId, nextSelection = sel, message = "Updated layer order")
   }
+
+  fun recognizeSelectedHandwriting(): HandwritingRecognitionResult? {
+    val payload = _uiState.value.activePageContent ?: return null
+    val selectedStrokeIds = _uiState.value.selection.strokeIds
+    if (selectedStrokeIds.isEmpty()) return null
+    val strokes = payload.strokes.filter { it.id in selectedStrokeIds }
+    if (strokes.isEmpty()) return null
+    return HandwritingRecognizer.recognizeStrokes(strokes)
+  }
+
+  fun convertSelectedHandwritingToText(convertedText: String, replaceOriginalStrokes: Boolean) {
+    val page = _uiState.value.activePage ?: return
+    val docId = _uiState.value.activeDocumentId ?: return
+    val before = _uiState.value.activePageContent ?: return
+    val selectedStrokeIds = _uiState.value.selection.strokeIds
+    if (selectedStrokeIds.isEmpty()) return
+
+    val (after, createdBox) = HandwritingRecognizer.applyHandwritingConversion(
+      payload = before,
+      selectedStrokeIds = selectedStrokeIds,
+      convertedText = convertedText,
+      replaceOriginalStrokes = replaceOriginalStrokes,
+      nextZIndex = LassoEngine.maxZIndex(before) + 1,
+      textColorArgb = _uiState.value.penColorArgb,
+    )
+    if (createdBox == null || after == before) return
+    val actionLabel = if (replaceOriginalStrokes) "Convert & replace handwriting" else "Convert handwriting to text"
+    historyManager.record(docId, PageMutationCommand(page.id, actionLabel, before, after))
+    val nextSel = LassoEngine.buildSelectionState(after, textBoxIds = setOf(createdBox.id))
+    applyPayloadLocally(
+      page = page,
+      payload = after,
+      docId = docId,
+      nextSelection = nextSel,
+      message = if (replaceOriginalStrokes) "Replaced handwriting with text box" else "Inserted text box (kept handwriting)",
+    )
+  }
   // endregion
 
   // region Page Management
@@ -1018,6 +1214,17 @@ class WorkspaceViewModel(
       autoSaveCoordinator.flushAll()
       val newPage = repository.addPageToDocument(docId, insertIdx, templateIdOverride, paperColorOverride) ?: return@launch
       selectPage(newPage.pageIndex)
+    }
+  }
+
+  fun addPageBeforeCurrent() {
+    val docId = _uiState.value.activeDocumentId ?: return
+    val insertIdx = _uiState.value.activePageIndex.coerceAtLeast(0)
+    viewModelScope.launch {
+      autoSaveCoordinator.flushAll()
+      val newPage = repository.addPageToDocument(docId, insertIdx, null, null) ?: return@launch
+      selectPage(newPage.pageIndex)
+      showMessage("Inserted page before #${insertIdx + 1}")
     }
   }
 
@@ -1343,6 +1550,15 @@ class WorkspaceViewModel(
     viewModelScope.launch {
       studyRepository.createDeck(title = title, documentId = docId)
       showMessage("Created deck \"$title\"")
+    }
+  }
+
+  fun renameStudyDeck(deckId: String, newTitle: String) {
+    val trimmed = newTitle.trim()
+    if (trimmed.isEmpty()) return
+    viewModelScope.launch {
+      studyRepository.renameDeck(deckId, trimmed)
+      showMessage("Renamed deck to \"$trimmed\"")
     }
   }
 

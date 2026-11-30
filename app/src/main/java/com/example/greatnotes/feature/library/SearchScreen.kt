@@ -62,7 +62,7 @@ fun SearchScreen(
     OutlinedTextField(
       value = uiState.searchQuery,
       onValueChange = onQueryChange,
-      placeholder = { Text("Search documents, folders, and indexed notes…") },
+      placeholder = { Text("Search titles, folders, notes, and handwriting…") },
       leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
       trailingIcon = {
         if (uiState.searchQuery.isNotEmpty()) {
@@ -84,13 +84,13 @@ fun SearchScreen(
       ExpressiveEmptyStateCard(
         icon = Icons.Rounded.Search,
         title = "Instant offline search",
-        subtitle = "Matches folder names, notebook titles, and full-text indexed content locally using SQLite FTS4.",
+        subtitle = "Matches folder names, notebook titles, outline headings, typed text, and offline-indexed handwriting locally via SQLite FTS4.",
       )
     } else if (uiState.searchMatchingFolders.isEmpty() && uiState.searchMatchingDocs.isEmpty()) {
       ExpressiveEmptyStateCard(
         icon = Icons.Rounded.Search,
         title = "No results for \"${uiState.searchQuery}\"",
-        subtitle = "Try a different notebook title or folder keyword.",
+        subtitle = "Try a different notebook title, text keyword, or folder name.",
       )
     } else {
       LazyColumn(
@@ -175,9 +175,10 @@ fun SearchScreen(
                   )
                   if (contentHit != null) {
                     val snippet = contentHit.content.trim().replace(Regex("\\s+"), " ")
-                    val sourceLabel = when (contentHit.sourceType) {
-                      "OUTLINE" -> "Outline"
-                      "TEXT_BOX" -> "Notes"
+                    val sourceLabel = when {
+                      contentHit.sourceType == "OUTLINE" -> "Outline"
+                      contentHit.sourceType.startsWith("HANDWRITING_") -> "Handwriting"
+                      contentHit.sourceType.startsWith("TEXTBOX_") || contentHit.sourceType == "TEXT_BOX" -> "Notes"
                       else -> "Match"
                     }
                     Text(

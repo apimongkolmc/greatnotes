@@ -16,6 +16,7 @@ import android.text.TextPaint
 import android.util.LruCache
 import com.example.greatnotes.core.handwriting.SelectionState
 import com.example.greatnotes.core.handwriting.StrokeGeometry
+import com.example.greatnotes.core.model.CanvasRect
 import com.example.greatnotes.core.model.HyperlinkObject
 import com.example.greatnotes.core.model.ImageObject
 import com.example.greatnotes.core.model.InkStroke
@@ -44,7 +45,19 @@ import kotlin.math.sin
  */
 object CanvasObjectRenderer {
 
-  private val imageBitmapCache = object : LruCache<String, Bitmap>(24) {}
+  private val maxImageCacheKb: Int = run {
+    val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
+    min(maxMemoryKb / 10, 32 * 1024).coerceAtLeast(4 * 1024)
+  }
+
+  private val imageBitmapCache = object : LruCache<String, Bitmap>(maxImageCacheKb) {
+    override fun sizeOf(key: String, value: Bitmap): Int =
+      (value.allocationByteCount / 1024).coerceAtLeast(1)
+  }
+
+  fun clearImageCache() {
+    imageBitmapCache.evictAll()
+  }
 
   private sealed class DrawableItem(val zIndex: Int, val passPriority: Int) {
     class StrokeItem(val stroke: InkStroke) :
@@ -63,6 +76,7 @@ object CanvasObjectRenderer {
     mediaBaseDir: File? = null,
     pageWidthPt: Float = 595f,
     pageHeightPt: Float = 842f,
+    visibleWorldBounds: CanvasRect? = null,
   ) {
     if (payload.typedBlocks.isNotEmpty()) {
       drawTypedBlocks(canvas, payload.typedBlocks, pageWidthPt, pageHeightPt)
@@ -75,12 +89,36 @@ object CanvasObjectRenderer {
       payload.hyperlinks.size +
       payload.tapes.size
     val items = ArrayList<DrawableItem>(totalCount)
-    payload.strokes.forEach { items.add(DrawableItem.StrokeItem(it)) }
-    payload.shapes.forEach { items.add(DrawableItem.ShapeItem(it)) }
-    payload.images.forEach { items.add(DrawableItem.ImageItem(it)) }
-    payload.textBoxes.forEach { items.add(DrawableItem.TextItem(it)) }
-    payload.hyperlinks.forEach { items.add(DrawableItem.LinkItem(it)) }
-    payload.tapes.forEach { items.add(DrawableItem.TapeItem(it)) }
+    payload.strokes.forEach { stroke ->
+      if (SpatialCuller.strokeVisible(stroke, visibleWorldBounds)) {
+        items.add(DrawableItem.StrokeItem(stroke))
+      }
+    }
+    payload.shapes.forEach { shape ->
+      if (SpatialCuller.shapeVisible(shape, visibleWorldBounds)) {
+        items.add(DrawableItem.ShapeItem(shape))
+      }
+    }
+    payload.images.forEach { image ->
+      if (SpatialCuller.imageVisible(image, visibleWorldBounds)) {
+        items.add(DrawableItem.ImageItem(image))
+      }
+    }
+    payload.textBoxes.forEach { box ->
+      if (SpatialCuller.textBoxVisible(box, visibleWorldBounds)) {
+        items.add(DrawableItem.TextItem(box))
+      }
+    }
+    payload.hyperlinks.forEach { link ->
+      if (SpatialCuller.hyperlinkVisible(link, visibleWorldBounds)) {
+        items.add(DrawableItem.LinkItem(link))
+      }
+    }
+    payload.tapes.forEach { tape ->
+      if (SpatialCuller.tapeVisible(tape, visibleWorldBounds)) {
+        items.add(DrawableItem.TapeItem(tape))
+      }
+    }
 
     items.sortWith(compareBy<DrawableItem> { it.passPriority }.thenBy { it.zIndex })
 

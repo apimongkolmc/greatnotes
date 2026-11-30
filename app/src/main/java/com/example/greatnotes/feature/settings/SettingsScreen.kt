@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material3.Button
@@ -45,10 +46,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.greatnotes.core.backup.BackupManager
 import com.example.greatnotes.core.designsystem.ExpressiveMorphingChip
+import com.example.greatnotes.core.display.ExternalDisplayEngine
+import com.example.greatnotes.core.display.ExternalDisplayManager
+import com.example.greatnotes.core.model.ExternalDisplayMode
+import com.example.greatnotes.core.model.PageNavigationDirection
 import com.example.greatnotes.core.model.PageOrientation
 import com.example.greatnotes.core.model.PalmRejectionSensitivity
 import com.example.greatnotes.core.model.PaperSize
 import com.example.greatnotes.core.model.PaperTemplateType
+import com.example.greatnotes.core.model.ToolbarDockPosition
 import com.example.greatnotes.core.storage.GreatnotesSettings
 import com.example.greatnotes.core.storage.SettingsRepository
 import com.example.ui.theme.AppThemeMode
@@ -236,6 +242,100 @@ fun SettingsScreen(
       }
     }
 
+    // 2.5 Workspace Navigation, Toolbar & Laser
+    item {
+      SettingsSectionCard(title = "Navigation, Toolbar & Laser") {
+        Text("Page Navigation Direction", style = MaterialTheme.typography.labelLarge)
+        Text(
+          text = "Choose how swipes and edge-drag page transitions move between pages.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          PageNavigationDirection.entries.forEach { dir ->
+            ExpressiveMorphingChip(
+              label = dir.displayName,
+              selected = settings.pageNavigationDirection == dir,
+              onClick = { scope.launch { settingsRepository.setPageNavigationDirection(dir) } },
+              modifier = Modifier.testTag("nav_direction_${dir.name.lowercase()}"),
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+        Text("Tools Toolbar Position", style = MaterialTheme.typography.labelLarge)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          ToolbarDockPosition.entries.forEach { pos ->
+            ExpressiveMorphingChip(
+              label = pos.displayName,
+              selected = settings.toolbarDockPosition == pos,
+              onClick = { scope.launch { settingsRepository.setToolbarDockPosition(pos) } },
+              modifier = Modifier.testTag("toolbar_pos_${pos.name.lowercase()}"),
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+          text = "Laser Pointer Fade Duration: ${String.format(Locale.US, "%.1fs", settings.laserFadeDurationMs / 1000f)}",
+          style = MaterialTheme.typography.labelLarge,
+        )
+        Slider(
+          value = settings.laserFadeDurationMs.toFloat(),
+          onValueChange = { scope.launch { settingsRepository.setLaserFadeDurationMs(it.toLong()) } },
+          valueRange = 500f..3000f,
+          steps = 9,
+          modifier = Modifier.testTag("settings_laser_fade_slider"),
+        )
+      }
+    }
+
+    // 2.75 Wireless Display & Presentation
+    item {
+      SettingsSectionCard(title = "Wireless Display & Presentation") {
+        Text("Default External Display Mode", style = MaterialTheme.typography.labelLarge)
+        Text(
+          text = settings.externalDisplayMode.subtitle,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          ExternalDisplayMode.entries.forEach { mode ->
+            ExpressiveMorphingChip(
+              label = mode.displayName,
+              selected = settings.externalDisplayMode == mode,
+              onClick = { scope.launch { settingsRepository.setExternalDisplayMode(mode) } },
+              modifier = Modifier.testTag("settings_display_mode_${mode.name.lowercase()}"),
+            )
+          }
+        }
+
+        Text(
+          text = "Preferred output resolution: ${ExternalDisplayEngine.DEFAULT_PREFERRED_WIDTH} × ${ExternalDisplayEngine.DEFAULT_PREFERRED_HEIGHT} (16:9 Full HD). Automatically adapts to receiver capabilities without distorting document aspect ratio.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        OutlinedButton(
+          onClick = { ExternalDisplayManager.openSystemWirelessDisplaySettings(context) },
+          modifier = Modifier.testTag("settings_open_cast_button"),
+        ) {
+          Icon(Icons.Rounded.Cast, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.size(6.dp))
+          Text("Open Android Cast / Wireless Display Settings")
+        }
+      }
+    }
+
     // 3. Default Documents
     item {
       SettingsSectionCard(title = "Default New Notebook Settings") {
@@ -381,7 +481,7 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-          text = "Greatnotes v1.0.0-prev1 • Offline-first local mode active (all notebooks, audio, and study data remain privately on your device).",
+          text = "Greatnotes v1.0.0-prev2 • Offline-first local mode active (all notebooks, audio, and study data remain privately on your device).",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

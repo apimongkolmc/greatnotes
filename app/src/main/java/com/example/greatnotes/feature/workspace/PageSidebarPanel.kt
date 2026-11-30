@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +34,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -67,14 +71,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
@@ -84,6 +91,7 @@ import com.example.greatnotes.core.designsystem.ExpressiveMorphingChip
 import com.example.greatnotes.core.model.PageContentPayload
 import com.example.greatnotes.core.model.PaperTemplateType
 import com.example.greatnotes.core.rendering.CanvasObjectRenderer
+import com.example.greatnotes.core.rendering.PageThumbnailCache
 import com.example.greatnotes.core.rendering.PaperTemplateRenderer
 import com.example.greatnotes.core.storage.OutlineItemEntity
 import com.example.greatnotes.core.storage.PageEntity
@@ -111,6 +119,7 @@ fun PageSidebarPanel(
   var isMultiSelectMode by remember { mutableStateOf(false) }
   var selectedPageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
   var showJumpDialog by remember { mutableStateOf(false) }
+  var showPagesMenu by remember { mutableStateOf(false) }
   var templateEditPage by remember { mutableStateOf<PageEntity?>(null) }
   var showAddOutlineDialog by remember { mutableStateOf(false) }
   var renamingOutlineItem by remember { mutableStateOf<OutlineItemEntity?>(null) }
@@ -203,12 +212,14 @@ fun PageSidebarPanel(
           }
         }
 
-        // Batch or Add/Paste Action Bar
+        // Batch or Add / Pages Menu Action Bar (Section 4.3)
         Row(
           modifier = Modifier
             .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 6.dp),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
         ) {
           if (isMultiSelectMode && selectedPageIds.isNotEmpty()) {
             ExpressiveMorphingChip(
@@ -230,9 +241,98 @@ fun PageSidebarPanel(
               icon = Icons.Rounded.Add,
               modifier = Modifier.testTag("sidebar_add_page_btn"),
             )
+            Box {
+              ExpressiveMorphingChip(
+                label = "Pages Menu",
+                selected = showPagesMenu,
+                onClick = { showPagesMenu = true },
+                icon = Icons.Rounded.MoreVert,
+                modifier = Modifier.testTag("sidebar_pages_menu_btn"),
+              )
+              val activePage = uiState.activePage
+              DropdownMenu(
+                expanded = showPagesMenu,
+                onDismissRequest = { showPagesMenu = false },
+              ) {
+                DropdownMenuItem(
+                  text = { Text("Add Page Before") },
+                  leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                  onClick = {
+                    showPagesMenu = false
+                    viewModel.addPageBeforeCurrent()
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Add Page After") },
+                  leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                  onClick = {
+                    showPagesMenu = false
+                    viewModel.addPage(insertAfterCurrent = true)
+                  },
+                )
+                if (activePage != null) {
+                  DropdownMenuItem(
+                    text = { Text("Duplicate Current Page") },
+                    leadingIcon = { Icon(Icons.Rounded.FileCopy, contentDescription = null) },
+                    onClick = {
+                      showPagesMenu = false
+                      viewModel.duplicatePage(activePage.id)
+                    },
+                  )
+                  DropdownMenuItem(
+                    text = { Text("Copy Current Page") },
+                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                    onClick = {
+                      showPagesMenu = false
+                      viewModel.copyPage(activePage)
+                    },
+                  )
+                }
+                if (uiState.copiedPage != null) {
+                  DropdownMenuItem(
+                    text = { Text("Paste Copied Page") },
+                    leadingIcon = { Icon(Icons.Rounded.ContentPaste, contentDescription = null) },
+                    onClick = {
+                      showPagesMenu = false
+                      viewModel.pasteCopiedPage()
+                    },
+                  )
+                }
+                if (activePage != null) {
+                  DropdownMenuItem(
+                    text = { Text("Rotate Current Page 90°") },
+                    leadingIcon = { Icon(Icons.Rounded.RotateRight, contentDescription = null) },
+                    onClick = {
+                      showPagesMenu = false
+                      viewModel.rotatePage(activePage.id)
+                    },
+                  )
+                  DropdownMenuItem(
+                    text = { Text("Change Current Template") },
+                    leadingIcon = { Icon(Icons.Rounded.Style, contentDescription = null) },
+                    onClick = {
+                      showPagesMenu = false
+                      templateEditPage = activePage
+                    },
+                  )
+                  if (uiState.pages.size > 1) {
+                    DropdownMenuItem(
+                      text = { Text("Delete Current Page", color = MaterialTheme.colorScheme.error) },
+                      leadingIcon = {
+                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                      },
+                      onClick = {
+                        showPagesMenu = false
+                        viewModel.deletePages(setOf(activePage.id))
+                      },
+                    )
+                  }
+                }
+              }
+            }
             if (uiState.copiedPage != null) {
               ExpressiveMorphingChip(
-                label = "Paste Page",
+                label = "Paste",
                 selected = false,
                 onClick = { viewModel.pasteCopiedPage() },
                 icon = Icons.Rounded.ContentPaste,
@@ -278,6 +378,48 @@ fun PageSidebarPanel(
               onChangeTemplate = { templateEditPage = page },
               onDelete = { viewModel.deletePages(setOf(page.id)) },
             )
+          }
+        }
+
+        // Inline Sidebar Page Navigation Footer (Section 4.3)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .testTag("sidebar_page_nav_footer"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          IconButton(
+            onClick = { viewModel.selectPage(uiState.activePageIndex - 1, revealContextualBar = true) },
+            enabled = uiState.activePageIndex > 0,
+            modifier = Modifier.testTag("sidebar_prev_page_btn"),
+          ) {
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Previous page")
+          }
+          Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier
+              .clip(CircleShape)
+              .clickable { showJumpDialog = true }
+              .testTag("sidebar_page_indicator_pill"),
+          ) {
+            Text(
+              text = "${if (uiState.pages.isEmpty()) 0 else uiState.activePageIndex + 1} of ${uiState.pages.size}",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+          }
+          IconButton(
+            onClick = { viewModel.selectPage(uiState.activePageIndex + 1, revealContextualBar = true) },
+            enabled = uiState.activePageIndex < uiState.pages.lastIndex,
+            modifier = Modifier.testTag("sidebar_next_page_btn"),
+          ) {
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Next page")
           }
         }
       } else {
@@ -500,34 +642,35 @@ private fun PageThumbnailCard(
           .clip(RoundedCornerShape(10.dp))
           .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
       ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-          drawIntoCanvas { composeCanvas ->
-            val native = composeCanvas.nativeCanvas
-            native.save()
-            val sx = size.width / page.widthPt.coerceAtLeast(1f)
-            val sy = size.height / page.heightPt.coerceAtLeast(1f)
-            native.scale(sx, sy)
-            if (backgroundBitmap != null && !backgroundBitmap.isRecycled) {
-              native.drawBitmap(
-                backgroundBitmap,
-                Rect(0, 0, backgroundBitmap.width, backgroundBitmap.height),
-                RectF(0f, 0f, page.widthPt, page.heightPt),
-                bitmapPaint,
-              )
-            } else {
-              PaperTemplateRenderer.drawPaper(
-                canvas = native,
-                widthPt = page.widthPt,
-                heightPt = page.heightPt,
-                templateId = page.templateId,
-                paperColorArgb = page.paperColorArgb,
-              )
-            }
-            if (payload != null) {
-              CanvasObjectRenderer.drawPageObjects(native, payload, mediaBaseDir)
-            }
-            native.restore()
-          }
+        val cacheKey = remember(page, payload, backgroundBitmap) {
+          PageThumbnailCache.buildKey(page, payload, backgroundBitmap != null && !backgroundBitmap.isRecycled)
+        }
+        val cachedThumb by produceState<Bitmap?>(
+          initialValue = PageThumbnailCache.get(cacheKey),
+          key1 = cacheKey,
+        ) {
+          value = PageThumbnailCache.getOrRender(
+            page = page,
+            payload = payload,
+            backgroundBitmap = backgroundBitmap,
+            mediaBaseDir = mediaBaseDir,
+          )
+        }
+
+        val thumb = cachedThumb
+        if (thumb != null && !thumb.isRecycled) {
+          Image(
+            bitmap = thumb.asImageBitmap(),
+            contentDescription = "Page ${page.pageIndex + 1} preview",
+            contentScale = ContentScale.FillBounds,
+            modifier = Modifier.fillMaxSize(),
+          )
+        } else {
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .background(Color(page.paperColorArgb)),
+          )
         }
 
         if (isMultiSelectMode) {

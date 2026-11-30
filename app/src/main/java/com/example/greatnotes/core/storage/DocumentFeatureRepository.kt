@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.example.greatnotes.core.handwriting.HandwritingRecognizer
 import com.example.greatnotes.core.model.DocumentType
 import com.example.greatnotes.core.model.ElementSnapshot
 import com.example.greatnotes.core.model.PageContentPayload
@@ -189,16 +190,39 @@ class DocumentFeatureRepository(
       sortOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1,
     )
     outlineDao.upsert(item)
+    reindexOutlineForDocument(documentId)
     return item
   }
 
-  suspend fun renameOutlineItem(itemId: String, newTitle: String) {
+  suspend fun renameOutlineItem(itemId: String, newTitle: String, documentId: String? = null) {
     val clean = newTitle.trim()
-    if (clean.isNotEmpty()) outlineDao.rename(itemId, clean)
+    if (clean.isNotEmpty()) {
+      outlineDao.rename(itemId, clean)
+      if (documentId != null) reindexOutlineForDocument(documentId)
+    }
   }
 
-  suspend fun deleteOutlineItem(itemId: String) {
+  suspend fun deleteOutlineItem(itemId: String, documentId: String? = null) {
     outlineDao.deleteById(itemId)
+    if (documentId != null) reindexOutlineForDocument(documentId)
+  }
+
+  private suspend fun reindexOutlineForDocument(documentId: String) {
+    val items = outlineDao.getOutline(documentId)
+    searchDao.deleteForDocumentAndType(documentId, "OUTLINE")
+    items.forEach { item ->
+      val text = item.title.trim()
+      if (text.isNotEmpty()) {
+        searchDao.insertEntry(
+          DocumentSearchFts(
+            documentId = documentId,
+            pageId = item.pageId ?: "",
+            sourceType = "OUTLINE",
+            content = text,
+          ),
+        )
+      }
+    }
   }
   // endregion
 
@@ -544,7 +568,7 @@ class DocumentFeatureRepository(
   }
   // endregion
 
-  // region Text Search Indexing
+  // region Text & Handwriting Search Indexing
   suspend fun indexPageTextBoxes(documentId: String, pageId: String, payload: PageContentPayload) {
     val parts = buildList {
       payload.textBoxes.forEach { box ->
@@ -569,6 +593,20 @@ class DocumentFeatureRepository(
           pageId = pageId,
           sourceType = "TEXTBOX_$pageId",
           content = combined,
+        ),
+      )
+    }
+
+    // Offline on-device handwriting recognition indexing (non-destructive; never alters strokes)
+    searchDao.deleteForDocumentAndType(documentId, "HANDWRITING_$pageId")
+    val recognized = HandwritingRecognizer.recognizePage(payload)
+    if (!recognized.isEmpty) {
+      searchDao.insertEntry(
+        DocumentSearchFts(
+          documentId = documentId,
+          pageId = pageId,
+          sourceType = "HANDWRITING_$pageId",
+          content = recognized.text,
         ),
       )
     }

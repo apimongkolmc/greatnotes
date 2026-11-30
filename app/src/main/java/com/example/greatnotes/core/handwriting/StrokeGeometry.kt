@@ -214,6 +214,60 @@ object StrokeGeometry {
     }
   }
 
+  /**
+   * Level-of-Detail (LOD) vertex decimation for rendering very long strokes when zoomed out.
+   * Preserves start/end points and visual shape while reducing vertex count at low viewport scales.
+   */
+  fun decimateStrokeForViewport(
+    points: List<StrokePoint>,
+    viewportScale: Float = 1.0f,
+  ): List<StrokePoint> {
+    val safeScale = viewportScale.coerceAtLeast(0.15f)
+    if (points.size <= 48 || safeScale >= 0.85f) return points
+    val minGapPt = (0.75f / safeScale).coerceIn(0.6f, 4.5f)
+    val out = ArrayList<StrokePoint>(points.size / 2 + 2)
+    val first = points.first()
+    out.add(first)
+    var lastX = first.x
+    var lastY = first.y
+    for (i in 1 until points.lastIndex) {
+      val pt = points[i]
+      if (hypot(pt.x - lastX, pt.y - lastY) >= minGapPt) {
+        out.add(pt)
+        lastX = pt.x
+        lastY = pt.y
+      }
+    }
+    out.add(points.last())
+    return out
+  }
+
+  /**
+   * Compresses near-collinear redundant samples on stroke commit while preserving pressure, tilt,
+   * and sharp handwriting corners so large notebooks stay compact on disk and fast to render.
+   */
+  fun compressStrokePoints(
+    points: List<StrokePoint>,
+    tolerancePt: Float = 0.22f,
+  ): List<StrokePoint> {
+    if (points.size <= 4 || tolerancePt <= 0f) return points
+    val out = ArrayList<StrokePoint>(points.size)
+    out.add(points.first())
+    var anchor = points.first()
+    for (i in 1 until points.lastIndex) {
+      val curr = points[i]
+      val next = points[i + 1]
+      val perpDist = distancePointToSegment(curr.x, curr.y, anchor.x, anchor.y, next.x, next.y)
+      val pressureDelta = abs(curr.pressure - anchor.pressure)
+      if (perpDist >= tolerancePt || pressureDelta >= 0.08f || hypot(curr.x - anchor.x, curr.y - anchor.y) >= 8f) {
+        out.add(curr)
+        anchor = curr
+      }
+    }
+    out.add(points.last())
+    return out
+  }
+
   fun rotatePoint(x: Float, y: Float, cx: Float, cy: Float, angleRad: Double): Point2D {
     val dx = x - cx
     val dy = y - cy

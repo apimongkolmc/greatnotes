@@ -80,6 +80,15 @@ class ViewportController(
     state = ViewportState(scale = newScale, offsetX = newOffsetX, offsetY = newOffsetY)
   }
 
+  fun setScaleAround(targetScale: Float, focusScreenX: Float, focusScreenY: Float) {
+    val clamped = targetScale.coerceIn(minScale, maxScale)
+    if (state.scale <= 0f) {
+      state = state.copy(scale = clamped)
+      return
+    }
+    zoomAround(clamped / state.scale, focusScreenX, focusScreenY)
+  }
+
   fun screenToPageX(screenX: Float): Float = (screenX - state.offsetX) / state.scale
 
   fun screenToPageY(screenY: Float): Float = (screenY - state.offsetY) / state.scale

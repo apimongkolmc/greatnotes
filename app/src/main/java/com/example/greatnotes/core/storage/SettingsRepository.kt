@@ -9,11 +9,14 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.greatnotes.core.model.ExternalDisplayMode
+import com.example.greatnotes.core.model.PageNavigationDirection
 import com.example.greatnotes.core.model.PageOrientation
 import com.example.greatnotes.core.model.PalmRejectionSensitivity
 import com.example.greatnotes.core.model.PaperSize
 import com.example.greatnotes.core.model.PaperTemplateType
 import com.example.greatnotes.core.model.SortOption
+import com.example.greatnotes.core.model.ToolbarDockPosition
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.GreatnotesPaperColors
 import kotlinx.coroutines.flow.Flow
@@ -41,8 +44,12 @@ data class GreatnotesSettings(
   val defaultPageSize: PaperSize = PaperSize.A4,
   val defaultOrientation: PageOrientation = PageOrientation.PORTRAIT,
   val autoSaveEnabled: Boolean = true,
-  val aiEnabled: Boolean = false,
-  val aiPrivacyAcknowledged: Boolean = false,
+  val toolbarDockPosition: ToolbarDockPosition = ToolbarDockPosition.TOP,
+  val toolbarCollapsed: Boolean = false,
+  val pageNavigationDirection: PageNavigationDirection = PageNavigationDirection.HORIZONTAL,
+  val laserFadeDurationMs: Long = 1200L,
+  val laserColorArgb: Long = 0xFFEF4444L,
+  val externalDisplayMode: ExternalDisplayMode = ExternalDisplayMode.PRESENTATION,
 )
 
 class SettingsRepository(private val dataStore: DataStore<Preferences>) {
@@ -67,8 +74,12 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     val DEFAULT_PAGE_SIZE = stringPreferencesKey("default_page_size")
     val DEFAULT_ORIENTATION = stringPreferencesKey("default_orientation")
     val AUTO_SAVE = booleanPreferencesKey("auto_save_enabled")
-    val AI_ENABLED = booleanPreferencesKey("ai_enabled")
-    val AI_PRIVACY_ACK = booleanPreferencesKey("ai_privacy_ack")
+    val TOOLBAR_DOCK_POSITION = stringPreferencesKey("toolbar_dock_position")
+    val TOOLBAR_COLLAPSED = booleanPreferencesKey("toolbar_collapsed")
+    val PAGE_NAVIGATION_DIRECTION = stringPreferencesKey("page_navigation_direction")
+    val LASER_FADE_DURATION_MS = longPreferencesKey("laser_fade_duration_ms")
+    val LASER_COLOR_ARGB = longPreferencesKey("laser_color_argb")
+    val EXTERNAL_DISPLAY_MODE = stringPreferencesKey("external_display_mode")
   }
 
   val settings: Flow<GreatnotesSettings> = dataStore.data.map { prefs ->
@@ -100,8 +111,18 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         runCatching { PageOrientation.valueOf(it) }.getOrNull()
       } ?: PageOrientation.PORTRAIT,
       autoSaveEnabled = prefs[Keys.AUTO_SAVE] ?: true,
-      aiEnabled = prefs[Keys.AI_ENABLED] ?: false,
-      aiPrivacyAcknowledged = prefs[Keys.AI_PRIVACY_ACK] ?: false,
+      toolbarDockPosition = prefs[Keys.TOOLBAR_DOCK_POSITION]?.let {
+        runCatching { ToolbarDockPosition.valueOf(it) }.getOrNull()
+      } ?: ToolbarDockPosition.TOP,
+      toolbarCollapsed = prefs[Keys.TOOLBAR_COLLAPSED] ?: false,
+      pageNavigationDirection = prefs[Keys.PAGE_NAVIGATION_DIRECTION]?.let {
+        runCatching { PageNavigationDirection.valueOf(it) }.getOrNull()
+      } ?: PageNavigationDirection.HORIZONTAL,
+      laserFadeDurationMs = (prefs[Keys.LASER_FADE_DURATION_MS] ?: 1200L).coerceIn(400L, 3500L),
+      laserColorArgb = prefs[Keys.LASER_COLOR_ARGB] ?: 0xFFEF4444L,
+      externalDisplayMode = prefs[Keys.EXTERNAL_DISPLAY_MODE]?.let {
+        runCatching { ExternalDisplayMode.valueOf(it) }.getOrNull()
+      } ?: ExternalDisplayMode.PRESENTATION,
     )
   }
 
@@ -165,10 +186,27 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     dataStore.edit { it[Keys.DEFAULT_ORIENTATION] = orientation.name }
   }
 
-  suspend fun setAiEnabled(enabled: Boolean, acknowledged: Boolean) {
-    dataStore.edit {
-      it[Keys.AI_ENABLED] = enabled
-      it[Keys.AI_PRIVACY_ACK] = acknowledged
-    }
+  suspend fun setToolbarDockPosition(position: ToolbarDockPosition) {
+    dataStore.edit { it[Keys.TOOLBAR_DOCK_POSITION] = position.name }
+  }
+
+  suspend fun setToolbarCollapsed(collapsed: Boolean) {
+    dataStore.edit { it[Keys.TOOLBAR_COLLAPSED] = collapsed }
+  }
+
+  suspend fun setPageNavigationDirection(direction: PageNavigationDirection) {
+    dataStore.edit { it[Keys.PAGE_NAVIGATION_DIRECTION] = direction.name }
+  }
+
+  suspend fun setLaserFadeDurationMs(durationMs: Long) {
+    dataStore.edit { it[Keys.LASER_FADE_DURATION_MS] = durationMs.coerceIn(400L, 3500L) }
+  }
+
+  suspend fun setLaserColorArgb(colorArgb: Long) {
+    dataStore.edit { it[Keys.LASER_COLOR_ARGB] = colorArgb }
+  }
+
+  suspend fun setExternalDisplayMode(mode: ExternalDisplayMode) {
+    dataStore.edit { it[Keys.EXTERNAL_DISPLAY_MODE] = mode.name }
   }
 }

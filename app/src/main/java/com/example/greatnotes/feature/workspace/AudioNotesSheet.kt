@@ -39,6 +39,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -163,6 +164,8 @@ fun AudioNotesSheet(
   recorderState: AudioRecorderState,
   playbackState: AudioPlaybackState,
   micPermissionDenied: Boolean,
+  activePageId: String? = null,
+  pageNumberById: Map<String, Int> = emptyMap(),
   onRequestStartRecording: () -> Unit,
   onAddLiveBookmark: () -> Unit,
   onTogglePauseRecording: () -> Unit,
@@ -177,6 +180,18 @@ fun AudioNotesSheet(
 ) {
   var renameTarget by remember { mutableStateOf<AudioRecordingEntity?>(null) }
   var renameText by remember { mutableStateOf("") }
+  var filterCurrentPageOnly by remember { mutableStateOf(false) }
+
+  val displayedRecordings = remember(recordings, filterCurrentPageOnly, activePageId) {
+    if (!filterCurrentPageOnly || activePageId == null) {
+      recordings
+    } else {
+      recordings.filter { rec ->
+        rec.pageId == activePageId ||
+          AudioBookmarkSerializer.fromJson(rec.bookmarksJson).any { it.pageId == activePageId }
+      }
+    }
+  }
 
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
@@ -243,7 +258,29 @@ fun AudioNotesSheet(
         )
       }
 
-      if (recordings.isEmpty() && !recorderState.isRecording) {
+      if (recordings.isNotEmpty() && activePageId != null) {
+        val currentPageNum = pageNumberById[activePageId]
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          FilterChip(
+            selected = !filterCurrentPageOnly,
+            onClick = { filterCurrentPageOnly = false },
+            label = { Text("All Document (${recordings.size})") },
+            modifier = Modifier.testTag("audio_filter_all_doc"),
+          )
+          FilterChip(
+            selected = filterCurrentPageOnly,
+            onClick = { filterCurrentPageOnly = true },
+            label = { Text(if (currentPageNum != null) "Page $currentPageNum Only" else "This Page") },
+            modifier = Modifier.testTag("audio_filter_this_page"),
+          )
+        }
+      }
+
+      if (displayedRecordings.isEmpty() && !recorderState.isRecording) {
         Surface(
           modifier = Modifier.fillMaxWidth(),
           shape = RoundedCornerShape(20.dp),
@@ -261,7 +298,11 @@ fun AudioNotesSheet(
               modifier = Modifier.size(34.dp),
             )
             Text(
-              text = "No audio recordings yet",
+              text = if (filterCurrentPageOnly && recordings.isNotEmpty()) {
+                "No recordings linked to this page"
+              } else {
+                "No audio recordings yet"
+              },
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.SemiBold,
             )
@@ -276,15 +317,16 @@ fun AudioNotesSheet(
         LazyColumn(
           modifier = Modifier
             .fillMaxWidth()
-            .height(340.dp),
+            .height(310.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          items(recordings, key = { it.id }) { rec ->
+          items(displayedRecordings, key = { it.id }) { rec ->
             val isActive = playbackState.playingRecordingId == rec.id
             val isPlaying = isActive && playbackState.isPlaying
             val bookmarks = remember(rec.bookmarksJson) {
               AudioBookmarkSerializer.fromJson(rec.bookmarksJson)
             }
+            val linkedPageNum = rec.pageId?.let { pageNumberById[it] }
             val durationMs = if (isActive && playbackState.durationMs > 0L) playbackState.durationMs else rec.durationMs.coerceAtLeast(1000L)
             val positionMs = if (isActive) playbackState.positionMs.coerceIn(0L, durationMs) else 0L
 
@@ -321,8 +363,9 @@ fun AudioNotesSheet(
                       maxLines = 1,
                       overflow = TextOverflow.Ellipsis,
                     )
+                    val pageSuffix = linkedPageNum?.let { " • Page $it" } ?: ""
                     Text(
-                      text = "${AudioBookmarkSerializer.formatDuration(positionMs)} / ${AudioBookmarkSerializer.formatDuration(durationMs)} • ${bookmarks.size} bookmarks",
+                      text = "${AudioBookmarkSerializer.formatDuration(positionMs)} / ${AudioBookmarkSerializer.formatDuration(durationMs)}$pageSuffix • ${bookmarks.size} bookmarks",
                       style = MaterialTheme.typography.labelSmall,
                       color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -387,6 +430,12 @@ fun AudioNotesSheet(
           }
         }
       }
+
+      Text(
+        text = "Recordings are saved locally as M4A audio linked to your notebook and pages. Keep Greatnotes in the foreground during long recordings; automatic speech transcription is not enabled.",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
     }
   }
 

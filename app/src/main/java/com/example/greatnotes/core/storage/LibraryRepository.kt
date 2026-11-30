@@ -1,5 +1,6 @@
 package com.example.greatnotes.core.storage
 
+import com.example.greatnotes.core.handwriting.HandwritingRecognizer
 import com.example.greatnotes.core.model.DocumentType
 import com.example.greatnotes.core.model.PageContentPayload
 import com.example.greatnotes.core.model.PageOrientation
@@ -312,6 +313,7 @@ class LibraryRepository(
       pageDao.deletePage(p.id)
       outlineDao.deleteForPage(p.id)
       searchDao.deleteForDocumentAndType(documentId, "TEXTBOX_${p.id}")
+      searchDao.deleteForDocumentAndType(documentId, "HANDWRITING_${p.id}")
       fileStore.deletePageFile(p.contentFilePath)
     }
     val now = System.currentTimeMillis()
@@ -424,6 +426,16 @@ class LibraryRepository(
     )
   }
 
+  suspend fun updateDocumentCover(documentId: String, coverId: String) {
+    val existing = documentDao.getById(documentId) ?: return
+    documentDao.update(
+      existing.copy(
+        coverId = coverId,
+        updatedAt = System.currentTimeMillis(),
+      ),
+    )
+  }
+
   suspend fun markDocumentShared(documentId: String) {
     documentDao.setShared(documentId, true, System.currentTimeMillis())
   }
@@ -465,10 +477,11 @@ class LibraryRepository(
     )
     documentDao.upsert(newDoc)
 
+    val clonedPayloads = mutableListOf<Pair<String, PageContentPayload>>()
     val newPages = sourcePages.mapIndexed { idx, srcPage ->
       val newPageId = UUID.randomUUID().toString()
       val destRel = fileStore.relativePagePath(newDocId, newPageId)
-      clonePagePayloadWithIsolatedMedia(
+      val cloned = clonePagePayloadWithIsolatedMedia(
         sourceRelPath = srcPage.contentFilePath,
         destRelPath = destRel,
         targetDocumentId = newDocId,
@@ -476,6 +489,7 @@ class LibraryRepository(
         isolateMedia = true,
         now = now,
       )
+      clonedPayloads.add(newPageId to cloned)
       srcPage.copy(
         id = newPageId,
         documentId = newDocId,
@@ -486,7 +500,47 @@ class LibraryRepository(
     }
     pageDao.upsertAll(newPages)
     indexDocumentTitle(newDocId, newPages.firstOrNull()?.id ?: "", copyTitle)
+    clonedPayloads.forEach { (newPageId, payload) ->
+      indexClonedPageContent(newDocId, newPageId, payload)
+    }
     return newDoc
+  }
+
+  private suspend fun indexClonedPageContent(
+    documentId: String,
+    pageId: String,
+    payload: PageContentPayload,
+  ) {
+    val textParts = buildList {
+      payload.textBoxes.forEach { box -> box.text.trim().takeIf { it.isNotEmpty() }?.let(::add) }
+      if (payload.typedBlocks.isNotEmpty()) {
+        payload.typedBlocks.forEach { block -> block.text.trim().takeIf { it.isNotEmpty() }?.let(::add) }
+      } else if (payload.plainTextBody.isNotBlank()) {
+        add(payload.plainTextBody.trim())
+      }
+    }
+    val combinedText = textParts.joinToString("\n").trim()
+    if (combinedText.isNotEmpty()) {
+      searchDao.insertEntry(
+        DocumentSearchFts(
+          documentId = documentId,
+          pageId = pageId,
+          sourceType = "TEXTBOX_$pageId",
+          content = combinedText,
+        ),
+      )
+    }
+    val recognized = HandwritingRecognizer.recognizePage(payload)
+    if (!recognized.isEmpty) {
+      searchDao.insertEntry(
+        DocumentSearchFts(
+          documentId = documentId,
+          pageId = pageId,
+          sourceType = "HANDWRITING_$pageId",
+          content = recognized.text,
+        ),
+      )
+    }
   }
 
   private suspend fun clonePagePayloadWithIsolatedMedia(
@@ -496,7 +550,7 @@ class LibraryRepository(
     targetPageId: String,
     isolateMedia: Boolean,
     now: Long,
-  ) {
+  ): PageContentPayload {
     val existing = fileStore.readPageContent(sourceRelPath, targetDocumentId, targetPageId).getOrThrow()
     val remappedImages = if (!isolateMedia || existing.images.isEmpty()) {
       existing.images
@@ -519,6 +573,7 @@ class LibraryRepository(
       updatedAtMs = now,
     )
     fileStore.writePageContent(destRelPath, cloned).getOrThrow()
+    return cloned
   }
 
   suspend fun moveDocumentToTrash(documentId: String) {

@@ -281,6 +281,10 @@ class LibraryViewModel(
     viewModelScope.launch { repository.renameDocument(documentId, newTitle) }
   }
 
+  fun updateDocumentCover(documentId: String, coverId: String) {
+    viewModelScope.launch { repository.updateDocumentCover(documentId, coverId) }
+  }
+
   fun duplicateDocument(documentId: String) {
     viewModelScope.launch {
       repository.duplicateDocument(documentId)

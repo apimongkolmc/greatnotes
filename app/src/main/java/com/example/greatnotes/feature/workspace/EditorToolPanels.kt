@@ -91,6 +91,8 @@ fun ToolPropertiesFloatingPanel(
   onHideAllTape: () -> Unit = {},
   onRevealAllTape: () -> Unit = {},
   onClearAllTape: () -> Unit = {},
+  onSelectLaserColor: (Long) -> Unit = {},
+  onChangeLaserFadeMs: (Long) -> Unit = {},
   onDismiss: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -386,12 +388,40 @@ fun ToolPropertiesFloatingPanel(
           }
         }
 
-        EditorTool.PAN -> {
+        EditorTool.LASER -> {
           Text(
-            text = "Pan mode lets you scroll, zoom, tap Study Tape, and activate hyperlinks freely.",
+            text = "Temporary glowing pointer marks that fade automatically and never alter saved pages or exports.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+          ColorSwatchRow(
+            palette = ToolColorPresets.laserColors,
+            recentColors = emptyList(),
+            selectedArgb = settings.laserColorArgb,
+            onSelect = onSelectLaserColor,
+            onOpenCustomPicker = { showCustomColorDialog = true },
+          )
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text("Fade Duration", style = MaterialTheme.typography.labelLarge)
+              Text(
+                text = String.format("%.1fs", settings.laserFadeDurationMs / 1000f),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+            Slider(
+              value = settings.laserFadeDurationMs.toFloat().coerceIn(500f, 3000f),
+              onValueChange = { onChangeLaserFadeMs(it.toLong()) },
+              valueRange = 500f..3000f,
+              steps = 9,
+              modifier = Modifier.testTag("laser_fade_duration_slider"),
+            )
+          }
         }
       }
     }
@@ -399,10 +429,14 @@ fun ToolPropertiesFloatingPanel(
 
   if (showCustomColorDialog) {
     CustomColorPickerDialog(
-      initialColorArgb = uiState.activeColorArgb,
+      initialColorArgb = if (uiState.activeTool == EditorTool.LASER) settings.laserColorArgb else uiState.activeColorArgb,
       onDismiss = { showCustomColorDialog = false },
       onConfirm = { argb ->
-        onSelectColor(argb)
+        if (uiState.activeTool == EditorTool.LASER) {
+          onSelectLaserColor(argb)
+        } else {
+          onSelectColor(argb)
+        }
         showCustomColorDialog = false
       },
     )
@@ -419,9 +453,11 @@ fun SelectionActionFloatingBar(
   canEditText: Boolean = false,
   canEditImage: Boolean = false,
   canEditLink: Boolean = false,
+  canConvertHandwriting: Boolean = false,
   onEditText: () -> Unit = {},
   onEditImage: () -> Unit = {},
   onEditLink: () -> Unit = {},
+  onConvertHandwriting: () -> Unit = {},
   onSaveAsElement: () -> Unit = {},
   onCopy: () -> Unit,
   onCut: () -> Unit,
@@ -447,6 +483,16 @@ fun SelectionActionFloatingBar(
       color = MaterialTheme.colorScheme.primary,
       modifier = Modifier.padding(horizontal = 8.dp),
     )
+
+    if (canConvertHandwriting) {
+      IconButton(onClick = onConvertHandwriting, modifier = Modifier.testTag("sel_convert_handwriting_btn")) {
+        Icon(
+          Icons.Rounded.TextFields,
+          contentDescription = "Convert handwriting to text",
+          tint = MaterialTheme.colorScheme.primary,
+        )
+      }
+    }
 
     if (canEditText) {
       IconButton(onClick = onEditText, modifier = Modifier.testTag("sel_edit_text_btn")) {

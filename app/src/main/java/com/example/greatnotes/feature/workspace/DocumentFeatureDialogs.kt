@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.greatnotes.core.designsystem.ExpressiveMorphingChip
+import com.example.greatnotes.core.handwriting.HandwritingRecognitionResult
 import com.example.greatnotes.core.handwriting.ToolColorPresets
 import com.example.greatnotes.core.model.HyperlinkObject
 import com.example.greatnotes.core.model.ImageObject
@@ -499,7 +500,7 @@ fun HyperlinkEditorDialog(
         }
 
         Text(
-          text = "Tip: Switch to Pan or Read-Only mode and tap a hyperlink pill to follow it.",
+          text = "Tip: Switch to Read-Only mode and tap a hyperlink pill to follow it, or select it with Lasso to move or edit.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -571,6 +572,7 @@ fun ExportDocumentDialog(
   isExporting: Boolean,
   onDismiss: () -> Unit,
   onSharePdf: () -> Unit,
+  onShareCurrentPagePng: () -> Unit,
   onExportFullPdf: () -> Unit,
   onExportCurrentPagePdf: () -> Unit,
   onExportCurrentPagePng: () -> Unit,
@@ -580,7 +582,10 @@ fun ExportDocumentDialog(
     shape = RoundedCornerShape(28.dp),
     title = { Text("Share & Export \"$documentTitle\"") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
         Text(
           text = "Share via Android or save flattened PDF documents and 2x PNG images with all handwriting, shapes, text boxes, and images preserved.",
           style = MaterialTheme.typography.bodySmall,
@@ -594,6 +599,14 @@ fun ExportDocumentDialog(
           enabled = !isExporting,
           tag = "share_full_pdf_btn",
           onClick = onSharePdf,
+        )
+        ExportOptionCard(
+          icon = Icons.Rounded.Image,
+          title = "Share Current Page (PNG Image)",
+          subtitle = "Send Page $pageNumberOneBased as an image via Android Share Sheet",
+          enabled = !isExporting,
+          tag = "share_page_png_btn",
+          onClick = onShareCurrentPagePng,
         )
         ExportOptionCard(
           icon = Icons.Rounded.PictureAsPdf,
@@ -613,8 +626,8 @@ fun ExportDocumentDialog(
         )
         ExportOptionCard(
           icon = Icons.Rounded.Image,
-          title = "Current Page (PNG Image)",
-          subtitle = "High-resolution raster image of Page $pageNumberOneBased",
+          title = "Save Current Page (PNG Image)",
+          subtitle = "Save high-resolution raster image of Page $pageNumberOneBased",
           enabled = !isExporting,
           tag = "export_page_png_btn",
           onClick = onExportCurrentPagePng,
@@ -624,6 +637,81 @@ fun ExportDocumentDialog(
     confirmButton = {},
     dismissButton = {
       TextButton(onClick = onDismiss) { Text("Close") }
+    },
+  )
+}
+
+@Composable
+fun HandwritingConversionDialog(
+  recognition: HandwritingRecognitionResult,
+  onDismiss: () -> Unit,
+  onInsertKeepInk: (String) -> Unit,
+  onReplaceInk: (String) -> Unit,
+) {
+  var editedText by remember(recognition) { mutableStateOf(recognition.text) }
+  val confidencePct = (recognition.confidence * 100f).roundToInt().coerceIn(0, 100)
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    shape = RoundedCornerShape(28.dp),
+    title = { Text("Convert Handwriting to Text") },
+    text = {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Surface(
+          shape = RoundedCornerShape(14.dp),
+          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text = "Offline on-device recognition (${recognition.strokeCount} stroke(s) • $confidencePct% match). Review or edit before inserting; original ink is never modified unless you choose Replace.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+          )
+        }
+
+        OutlinedTextField(
+          value = editedText,
+          onValueChange = { editedText = it },
+          label = { Text("Recognized text") },
+          placeholder = { Text("Edit or type corrected text…") },
+          minLines = 3,
+          maxLines = 6,
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("handwriting_convert_input"),
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(
+            onClick = { onInsertKeepInk(editedText) },
+            enabled = editedText.isNotBlank(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("handwriting_insert_keep_ink_btn"),
+          ) {
+            Text("Insert Text Box (Keep Ink)")
+          }
+          OutlinedButton(
+            onClick = { onReplaceInk(editedText) },
+            enabled = editedText.isNotBlank(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("handwriting_replace_ink_btn"),
+          ) {
+            Text("Replace Selected Handwriting")
+          }
+        }
+      }
+    },
+    confirmButton = {},
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Cancel") }
     },
   )
 }

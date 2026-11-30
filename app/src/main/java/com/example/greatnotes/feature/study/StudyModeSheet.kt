@@ -75,6 +75,7 @@ fun StudyModeSheet(
   decks: List<StudyDeckEntity>,
   allCards: List<FlashcardEntity>,
   onCreateDeck: (title: String, linkToDoc: Boolean) -> Unit,
+  onRenameDeck: (deckId: String, newTitle: String) -> Unit = { _, _ -> },
   onDeleteDeck: (String) -> Unit,
   onUpsertCard: (deckId: String, front: String, back: String, hint: String, existingId: String?) -> Unit,
   onDeleteCard: (String) -> Unit,
@@ -108,6 +109,8 @@ fun StudyModeSheet(
 
   var showCreateDeckDialog by remember { mutableStateOf(false) }
   var newDeckTitle by remember { mutableStateOf("$documentTitle Study Deck") }
+  var renamingDeck by remember { mutableStateOf<StudyDeckEntity?>(null) }
+  var renameDeckTitle by remember { mutableStateOf("") }
   var showCardDialog by remember { mutableStateOf(false) }
   var editingCard by remember { mutableStateOf<FlashcardEntity?>(null) }
   var cardFront by remember { mutableStateOf("") }
@@ -269,10 +272,49 @@ fun StudyModeSheet(
                     )
                   }
                   IconButton(
+                    onClick = {
+                      renamingDeck = activeDeck
+                      renameDeckTitle = activeDeck.title
+                    },
+                    modifier = Modifier
+                      .size(40.dp)
+                      .testTag("study_rename_deck_button"),
+                  ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = "Rename deck")
+                  }
+                  IconButton(
                     onClick = { onDeleteDeck(activeDeck.id) },
                     modifier = Modifier.size(40.dp),
                   ) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete deck")
+                  }
+                }
+
+                if (stats.totalCards > 0) {
+                  val masteryRatio = stats.masteredCards.toFloat() / stats.totalCards.toFloat()
+                  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                      Text(
+                        text = "Mastery Progress",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                      Text(
+                        text = "${(masteryRatio * 100f).toInt()}% (${stats.masteredCards}/${stats.totalCards})",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                      )
+                    }
+                    LinearProgressIndicator(
+                      progress = { masteryRatio },
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("study_mastery_progress"),
+                    )
                   }
                 }
 
@@ -409,6 +451,34 @@ fun StudyModeSheet(
       },
       dismissButton = {
         TextButton(onClick = { showCreateDeckDialog = false }) { Text("Cancel") }
+      },
+    )
+  }
+
+  renamingDeck?.let { deckToRename ->
+    AlertDialog(
+      onDismissRequest = { renamingDeck = null },
+      title = { Text("Rename Study Deck") },
+      text = {
+        OutlinedTextField(
+          value = renameDeckTitle,
+          onValueChange = { renameDeckTitle = it },
+          singleLine = true,
+          label = { Text("Deck title") },
+        )
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            if (renameDeckTitle.isNotBlank()) {
+              onRenameDeck(deckToRename.id, renameDeckTitle)
+              renamingDeck = null
+            }
+          },
+        ) { Text("Save") }
+      },
+      dismissButton = {
+        TextButton(onClick = { renamingDeck = null }) { Text("Cancel") }
       },
     )
   }

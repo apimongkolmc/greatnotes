@@ -1,9 +1,13 @@
 package com.example.greatnotes
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import com.example.greatnotes.core.audio.AudioNoteManager
 import com.example.greatnotes.core.audio.AudioNotesRepository
 import com.example.greatnotes.core.backup.BackupManager
+import com.example.greatnotes.core.pdf.PdfEngine
+import com.example.greatnotes.core.rendering.CanvasObjectRenderer
+import com.example.greatnotes.core.rendering.PageThumbnailCache
 import com.example.greatnotes.core.storage.AtomicFileStore
 import com.example.greatnotes.core.storage.AutoSaveCoordinator
 import com.example.greatnotes.core.storage.DocumentFeatureRepository
@@ -65,5 +69,21 @@ class GreatnotesApplication : Application() {
   override fun onCreate() {
     super.onCreate()
     container = AppContainer(this)
+  }
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+      PageThumbnailCache.clear()
+      CanvasObjectRenderer.clearImageCache()
+      PdfEngine.clearMemoryCache()
+    }
+  }
+
+  override fun onLowMemory() {
+    super.onLowMemory()
+    PageThumbnailCache.clear()
+    CanvasObjectRenderer.clearImageCache()
+    PdfEngine.clearMemoryCache()
   }
 }

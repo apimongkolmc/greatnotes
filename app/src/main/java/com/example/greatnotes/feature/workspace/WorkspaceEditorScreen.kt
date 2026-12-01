@@ -56,12 +56,19 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
@@ -85,6 +92,8 @@ import com.example.greatnotes.core.handwriting.HandwritingRecognitionResult
 import com.example.greatnotes.core.model.ContextualBottomBarMode
 import com.example.greatnotes.core.model.DocumentType
 import com.example.greatnotes.core.model.EdgeDragDirection
+import com.example.greatnotes.core.model.FloatingToolbarSnapBounds
+import com.example.greatnotes.core.model.FloatingToolbarSnapEngine
 import com.example.greatnotes.core.model.HyperlinkObject
 import com.example.greatnotes.core.model.ImageObject
 import com.example.greatnotes.core.model.PageContentPayload
@@ -506,6 +515,7 @@ fun WorkspaceEditorScreen(
     nextSnapshot,
     uiState.viewport,
     uiState.liveLaserTrail,
+    uiState.liveLaserOverlay,
     uiState.selection,
     liveEditingOverlay,
     isWhiteboard,
@@ -545,6 +555,7 @@ fun WorkspaceEditorScreen(
       hostCanvasHeightPx = canvasHeightPx.toFloat(),
       laserTrail = uiState.liveLaserTrail,
       laserFadeDurationMs = settings.laserFadeDurationMs,
+      laserOverlay = uiState.liveLaserOverlay,
       horizontalCastingEnabled = settings.horizontalCastingEnabled,
     )
   }
@@ -940,11 +951,13 @@ fun WorkspaceEditorScreen(
           )
         }
 
+        var overlayContainerSize by remember { mutableStateOf(IntSize.Zero) }
         Box(
           modifier = Modifier
             .weight(1f)
             .fillMaxSize()
-            .clipToBounds(),
+            .clipToBounds()
+            .onSizeChanged { overlayContainerSize = it },
         ) {
           val activePage = uiState.activePage
           val activePayload = uiState.activePageContent
@@ -978,6 +991,7 @@ fun WorkspaceEditorScreen(
                 canvasView.activeColorArgb = uiState.activeColorArgb
                 canvasView.tapeColorArgb = uiState.tapeColorArgb
                 canvasView.laserColorArgb = settings.laserColorArgb
+                canvasView.laserPointerMode = settings.laserPointerMode
                 canvasView.laserFadeDurationMs = settings.laserFadeDurationMs
                 canvasView.pageNavigationDirection = settings.pageNavigationDirection
                 canvasView.canCreatePageByEdgeDrag = canCreatePageAtEndBoundary
@@ -1027,6 +1041,9 @@ fun WorkspaceEditorScreen(
                 }
                 canvasView.onLaserTrailUpdated = { trail ->
                   viewModel.updateLiveLaserTrail(trail)
+                }
+                canvasView.onLaserOverlayChanged = { overlay ->
+                  viewModel.updateLiveLaserOverlay(overlay)
                 }
                 canvasView.onLiveEditingOverlayChanged = { overlay ->
                   liveEditingOverlay = overlay
@@ -1126,26 +1143,66 @@ fun WorkspaceEditorScreen(
             )
           }
 
-          // Section 3.3 Repositionable & Collapsible Tools Toolbar (Top, Bottom, Left Corner, Right Corner)
+          // Greatnotes 2.0 Hold & Drop Floating Tools Toolbar (6 Predefined Snap Positions)
           if (!isTextDoc) {
+            val density = LocalDensity.current
+            val haptics = LocalHapticFeedback.current
+            val contextualVisible = uiState.contextualBarMode != ContextualBottomBarMode.HIDDEN
+
+            var isDraggingToolbar by remember { mutableStateOf(false) }
+            var dragOffsetX by remember { mutableFloatStateOf(0f) }
+            var dragOffsetY by remember { mutableFloatStateOf(0f) }
+            var restingToolbarLeftPx by remember { mutableFloatStateOf(0f) }
+            var restingToolbarTopPx by remember { mutableFloatStateOf(0f) }
+            var restingToolbarSize by remember { mutableStateOf(IntSize.Zero) }
+            var dragStartLeftPx by remember { mutableFloatStateOf(0f) }
+            var dragStartTopPx by remember { mutableFloatStateOf(0f) }
+            var candidateSnapPosition by remember { mutableStateOf<ToolbarDockPosition?>(null) }
+
+            val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+            val snapBounds = remember(overlayContainerSize, navBarBottomPx, contextualVisible, density) {
+              with(density) {
+                FloatingToolbarSnapBounds(
+                  containerWidthPx = overlayContainerSize.width.toFloat().coerceAtLeast(1f),
+                  containerHeightPx = overlayContainerSize.height.toFloat().coerceAtLeast(1f),
+                  insetLeftPx = 10.dp.toPx(),
+                  insetTopPx = 10.dp.toPx(),
+                  insetRightPx = 10.dp.toPx(),
+                  insetBottomPx = navBarBottomPx + (if (contextualVisible) 76.dp.toPx() else 12.dp.toPx()),
+                )
+              }
+            }
+
+            // Show translucent snap-zone targets across the canvas while dragging
+            FloatingToolbarSnapZonesOverlay(
+              visible = isDraggingToolbar,
+              highlightedTarget = candidateSnapPosition ?: settings.toolbarDockPosition,
+              contextualBottomBarVisible = contextualVisible,
+              modifier = Modifier.zIndex(2.5f),
+            )
+
             val dockAlignment = when (settings.toolbarDockPosition) {
               ToolbarDockPosition.TOP -> Alignment.TopCenter
               ToolbarDockPosition.BOTTOM -> Alignment.BottomCenter
-              ToolbarDockPosition.LEFT_CORNER -> Alignment.CenterStart
-              ToolbarDockPosition.RIGHT_CORNER -> Alignment.CenterEnd
+              ToolbarDockPosition.TOP_LEFT -> Alignment.TopStart
+              ToolbarDockPosition.TOP_RIGHT -> Alignment.TopEnd
+              ToolbarDockPosition.BOTTOM_LEFT -> Alignment.BottomStart
+              ToolbarDockPosition.BOTTOM_RIGHT -> Alignment.BottomEnd
             }
-            val contextualVisible = uiState.contextualBarMode != ContextualBottomBarMode.HIDDEN
+            val bottomDockSpacing = if (contextualVisible) 76.dp else 12.dp
             val dockPaddingModifier = when (settings.toolbarDockPosition) {
               ToolbarDockPosition.TOP -> Modifier.padding(top = 10.dp, start = 10.dp, end = 10.dp)
               ToolbarDockPosition.BOTTOM -> Modifier
                 .navigationBarsPadding()
-                .padding(
-                  bottom = if (contextualVisible) 76.dp else 12.dp,
-                  start = 10.dp,
-                  end = 10.dp,
-                )
-              ToolbarDockPosition.LEFT_CORNER -> Modifier.padding(start = 10.dp, top = 12.dp, bottom = 76.dp)
-              ToolbarDockPosition.RIGHT_CORNER -> Modifier.padding(end = 34.dp, top = 12.dp, bottom = 76.dp)
+                .padding(bottom = bottomDockSpacing, start = 10.dp, end = 10.dp)
+              ToolbarDockPosition.TOP_LEFT -> Modifier.padding(top = 10.dp, start = 10.dp, end = 10.dp, bottom = 76.dp)
+              ToolbarDockPosition.TOP_RIGHT -> Modifier.padding(top = 10.dp, start = 10.dp, end = 10.dp, bottom = 76.dp)
+              ToolbarDockPosition.BOTTOM_LEFT -> Modifier
+                .navigationBarsPadding()
+                .padding(bottom = bottomDockSpacing, start = 10.dp, end = 10.dp, top = 12.dp)
+              ToolbarDockPosition.BOTTOM_RIGHT -> Modifier
+                .navigationBarsPadding()
+                .padding(bottom = bottomDockSpacing, start = 10.dp, end = 10.dp, top = 12.dp)
             }
 
             RepositionableToolsToolbar(
@@ -1162,6 +1219,58 @@ fun WorkspaceEditorScreen(
               laserColorArgb = settings.laserColorArgb,
               showElementsSheet = showElementsSheet,
               showStudySheet = showStudySheet,
+              isDragging = isDraggingToolbar,
+              onDragStarted = {
+                showToolProperties = false
+                dragStartLeftPx = restingToolbarLeftPx
+                dragStartTopPx = restingToolbarTopPx
+                dragOffsetX = 0f
+                dragOffsetY = 0f
+                candidateSnapPosition = settings.toolbarDockPosition
+                isDraggingToolbar = true
+              },
+              onDragDelta = { dx, dy ->
+                val toolbarW = restingToolbarSize.width.toFloat().coerceAtLeast(48f)
+                val toolbarH = restingToolbarSize.height.toFloat().coerceAtLeast(48f)
+                val (clampedX, clampedY) = FloatingToolbarSnapEngine.clampDragOffset(
+                  baseLeftPx = dragStartLeftPx,
+                  baseTopPx = dragStartTopPx,
+                  toolbarWidthPx = toolbarW,
+                  toolbarHeightPx = toolbarH,
+                  rawDeltaXPx = dragOffsetX + dx,
+                  rawDeltaYPx = dragOffsetY + dy,
+                  bounds = snapBounds,
+                )
+                dragOffsetX = clampedX
+                dragOffsetY = clampedY
+                val liveCenterX = dragStartLeftPx + clampedX + toolbarW * 0.5f
+                val liveCenterY = dragStartTopPx + clampedY + toolbarH * 0.5f
+                val resolved = FloatingToolbarSnapEngine.resolveNearestSnapPosition(
+                  dragCenterXPx = liveCenterX,
+                  dragCenterYPx = liveCenterY,
+                  bounds = snapBounds,
+                )
+                if (resolved != candidateSnapPosition) {
+                  candidateSnapPosition = resolved
+                  haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+              },
+              onDragEnded = {
+                val targetPosition = candidateSnapPosition ?: settings.toolbarDockPosition
+                isDraggingToolbar = false
+                dragOffsetX = 0f
+                dragOffsetY = 0f
+                candidateSnapPosition = null
+                if (targetPosition != settings.toolbarDockPosition) {
+                  scope.launch { settingsRepository.setToolbarDockPosition(targetPosition) }
+                }
+              },
+              onDragCancelled = {
+                isDraggingToolbar = false
+                dragOffsetX = 0f
+                dragOffsetY = 0f
+                candidateSnapPosition = null
+              },
               onSelectTool = { tool ->
                 if (uiState.isReadOnly && tool != EditorTool.LASER) {
                   viewModel.showMessage("Read-only mode is active — open menu to unlock editing")
@@ -1209,9 +1318,6 @@ fun WorkspaceEditorScreen(
               onOpenFlashcards = {
                 showStudySheet = true
               },
-              onChangeDockPosition = { pos ->
-                scope.launch { settingsRepository.setToolbarDockPosition(pos) }
-              },
               onToggleCollapsed = {
                 val nextCollapsed = !settings.toolbarCollapsed
                 if (nextCollapsed) showToolProperties = false
@@ -1219,17 +1325,26 @@ fun WorkspaceEditorScreen(
               },
               modifier = Modifier
                 .align(dockAlignment)
-                .zIndex(3f)
-                .then(dockPaddingModifier),
+                .zIndex(if (isDraggingToolbar) 5f else 3f)
+                .then(dockPaddingModifier)
+                .onGloballyPositioned { coords ->
+                  if (!isDraggingToolbar) {
+                    val pos = coords.positionInParent()
+                    restingToolbarLeftPx = pos.x
+                    restingToolbarTopPx = pos.y
+                    restingToolbarSize = coords.size
+                  }
+                }
+                .graphicsLayer {
+                  translationX = dragOffsetX
+                  translationY = dragOffsetY
+                },
             )
 
             // Tool Properties Panel & Lasso Selection Action Bar
-            val panelAlignment = if (settings.toolbarDockPosition == ToolbarDockPosition.TOP) {
-              Alignment.TopCenter
-            } else {
-              Alignment.TopCenter
-            }
-            val panelTopOffset = if (settings.toolbarDockPosition == ToolbarDockPosition.TOP && !settings.toolbarCollapsed) {
+            val isToolbarHorizontalTop = settings.toolbarDockPosition.isTopRow &&
+              !FloatingToolbarSnapEngine.shouldUseVerticalLayout(settings.toolbarDockPosition, windowProfile.widthDp)
+            val panelTopOffset = if (isToolbarHorizontalTop && !settings.toolbarCollapsed) {
               72.dp
             } else {
               12.dp
@@ -1237,14 +1352,14 @@ fun WorkspaceEditorScreen(
 
             Column(
               modifier = Modifier
-                .align(panelAlignment)
+                .align(Alignment.TopCenter)
                 .zIndex(3f)
                 .padding(top = panelTopOffset),
               horizontalAlignment = Alignment.CenterHorizontally,
               verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               AnimatedVisibility(
-                visible = showToolProperties && (!uiState.isReadOnly || uiState.activeTool == EditorTool.LASER),
+                visible = showToolProperties && !isDraggingToolbar && (!uiState.isReadOnly || uiState.activeTool == EditorTool.LASER),
                 enter = slideInVertically { -it / 2 } + fadeIn(),
                 exit = slideOutVertically { -it / 2 } + fadeOut(),
               ) {
@@ -1275,6 +1390,9 @@ fun WorkspaceEditorScreen(
                   onClearAllTape = { viewModel.clearAllTapes() },
                   onSelectLaserColor = { argb ->
                     scope.launch { settingsRepository.setLaserColorArgb(argb) }
+                  },
+                  onSelectLaserPointerMode = { mode ->
+                    scope.launch { settingsRepository.setLaserPointerMode(mode) }
                   },
                   onChangeLaserFadeMs = { ms ->
                     scope.launch { settingsRepository.setLaserFadeDurationMs(ms) }

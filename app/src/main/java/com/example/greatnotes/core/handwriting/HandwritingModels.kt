@@ -21,6 +21,39 @@ enum class EditorTool(val label: String) {
 }
 
 /**
+ * Laser Pointer interaction mode:
+ * - [POINTER]: Classic PowerPoint-style glowing laser dot following real-time movement.
+ * - [WRITABLE]: Freehand temporary glowing laser strokes sharing one 5-second auto-clear timer.
+ */
+enum class LaserPointerMode(val label: String, val shortDescription: String) {
+  POINTER(
+    label = "Pointer",
+    shortDescription = "Classic real-time glowing laser dot",
+  ),
+  WRITABLE(
+    label = "Writable",
+    shortDescription = "Temporary laser writing (shared 5s timer)",
+  );
+
+  companion object {
+    fun fromStoredName(raw: String?): LaserPointerMode = when (raw) {
+      "WRITABLE" -> WRITABLE
+      else -> POINTER
+    }
+  }
+}
+
+/**
+ * Live PowerPoint-style laser dot position in page coordinates.
+ * Ephemeral — never saved to permanent notebook content or exports.
+ */
+data class LaserDotState(
+  val pageX: Float,
+  val pageY: Float,
+  val colorArgb: Long,
+)
+
+/**
  * Ephemeral page-space point emitted by the inline Laser Pointer tool.
  * Never persisted into [com.example.greatnotes.core.model.PageContentPayload] or exports.
  */
@@ -33,7 +66,186 @@ data class LaserTrailPoint(
 )
 
 /**
- * Pure-Kotlin helper that prunes expired laser trail samples and computes normalized fade alpha.
+ * Complete ephemeral Laser Pointer overlay state shared between the editor canvas and Cast View.
+ * Strictly isolated from [com.example.greatnotes.core.model.PageContentPayload] and exports.
+ */
+data class LaserOverlaySnapshot(
+  val mode: LaserPointerMode = LaserPointerMode.POINTER,
+  val pointerDot: LaserDotState? = null,
+  val writablePoints: List<LaserTrailPoint> = emptyList(),
+  val sharedTimerResetAtMs: Long = 0L,
+  val isActivelyWriting: Boolean = false,
+) {
+  val isEmpty: Boolean
+    get() = pointerDot == null && writablePoints.isEmpty()
+}
+
+/**
+ * Pure-Kotlin state engine enforcing the Greatnotes 2.0 Laser Pointer rules:
+ * - Supports classic PowerPoint-style real-time dot in [LaserPointerMode.POINTER].
+ * - Supports temporary freehand laser writing in [LaserPointerMode.WRITABLE].
+ * - Enforces ONE shared 5-second timer ([SHARED_TIMER_MS]) across ALL visible writable marks:
+ *   1. First stroke starts the 5-second timer.
+ *   2. Every new stroke (and active writing) resets the timer to 5 seconds.
+ *   3. All previous strokes remain visible when the timer resets.
+ *   4. After 5 seconds with no new writing, ALL visible marks disappear together.
+ */
+object SharedLaserTimerEngine {
+  const val SHARED_TIMER_MS: Long = 5_000L
+  const val SIMULTANEOUS_FADE_OUT_MS: Long = 260L
+  const val MAX_WRITABLE_POINTS: Int = 2_400
+
+  fun isWritableMarksExpired(
+    snapshot: LaserOverlaySnapshot,
+    nowMs: Long,
+  ): Boolean {
+    if (snapshot.writablePoints.isEmpty()) return false
+    if (snapshot.isActivelyWriting) return false
+    return (nowMs - snapshot.sharedTimerResetAtMs) >= SHARED_TIMER_MS
+  }
+
+  fun remainingTimerMs(
+    snapshot: LaserOverlaySnapshot,
+    nowMs: Long,
+  ): Long {
+    if (snapshot.writablePoints.isEmpty()) return 0L
+    if (snapshot.isActivelyWriting) return SHARED_TIMER_MS
+    val elapsed = (nowMs - snapshot.sharedTimerResetAtMs).coerceAtLeast(0L)
+    return (SHARED_TIMER_MS - elapsed).coerceIn(0L, SHARED_TIMER_MS)
+  }
+
+  /**
+   * Computes one shared alpha for ALL visible writable laser marks simultaneously.
+   * Individual strokes never fade out separately — all marks stay crisp across the 5-second
+   * window and clear together when the shared timer expires.
+   */
+  fun sharedMarksAlpha(
+    snapshot: LaserOverlaySnapshot,
+    nowMs: Long,
+  ): Float {
+    if (snapshot.writablePoints.isEmpty()) return 0f
+    if (snapshot.isActivelyWriting) return 1f
+    val remaining = remainingTimerMs(snapshot, nowMs)
+    if (remaining <= 0L) return 0f
+    if (remaining >= SIMULTANEOUS_FADE_OUT_MS) return 1f
+    return (remaining.toFloat() / SIMULTANEOUS_FADE_OUT_MS.toFloat()).coerceIn(0f, 1f)
+  }
+
+  fun updatePointerDot(
+    current: LaserOverlaySnapshot,
+    pageX: Float,
+    pageY: Float,
+    colorArgb: Long,
+    nowMs: Long,
+  ): LaserOverlaySnapshot {
+    val pruned = pruneIfExpired(current, nowMs)
+    return pruned.copy(
+      mode = LaserPointerMode.POINTER,
+      pointerDot = LaserDotState(pageX = pageX, pageY = pageY, colorArgb = colorArgb),
+      isActivelyWriting = false,
+    )
+  }
+
+  fun clearPointerDot(
+    current: LaserOverlaySnapshot,
+    nowMs: Long,
+  ): LaserOverlaySnapshot {
+    val pruned = pruneIfExpired(current, nowMs)
+    return pruned.copy(pointerDot = null)
+  }
+
+  fun startWritableStroke(
+    current: LaserOverlaySnapshot,
+    pageX: Float,
+    pageY: Float,
+    colorArgb: Long,
+    nowMs: Long,
+  ): LaserOverlaySnapshot {
+    val base = pruneIfExpired(current, nowMs)
+    val nextPoints = appendBounded(
+      existing = base.writablePoints,
+      point = LaserTrailPoint(
+        pageX = pageX,
+        pageY = pageY,
+        timestampMs = nowMs,
+        colorArgb = colorArgb,
+        isStrokeBreak = true,
+      ),
+    )
+    return base.copy(
+      mode = LaserPointerMode.WRITABLE,
+      pointerDot = LaserDotState(pageX = pageX, pageY = pageY, colorArgb = colorArgb),
+      writablePoints = nextPoints,
+      sharedTimerResetAtMs = nowMs,
+      isActivelyWriting = true,
+    )
+  }
+
+  fun continueWritableStroke(
+    current: LaserOverlaySnapshot,
+    pageX: Float,
+    pageY: Float,
+    colorArgb: Long,
+    nowMs: Long,
+  ): LaserOverlaySnapshot {
+    val nextPoints = appendBounded(
+      existing = current.writablePoints,
+      point = LaserTrailPoint(
+        pageX = pageX,
+        pageY = pageY,
+        timestampMs = nowMs,
+        colorArgb = colorArgb,
+        isStrokeBreak = current.writablePoints.isEmpty(),
+      ),
+    )
+    return current.copy(
+      mode = LaserPointerMode.WRITABLE,
+      pointerDot = LaserDotState(pageX = pageX, pageY = pageY, colorArgb = colorArgb),
+      writablePoints = nextPoints,
+      sharedTimerResetAtMs = nowMs,
+      isActivelyWriting = true,
+    )
+  }
+
+  fun finishWritableStroke(
+    current: LaserOverlaySnapshot,
+    nowMs: Long,
+  ): LaserOverlaySnapshot {
+    val hasMarks = current.writablePoints.isNotEmpty()
+    return current.copy(
+      mode = LaserPointerMode.WRITABLE,
+      pointerDot = null,
+      sharedTimerResetAtMs = if (hasMarks) nowMs else 0L,
+      isActivelyWriting = false,
+    )
+  }
+
+  fun pruneIfExpired(
+    current: LaserOverlaySnapshot,
+    nowMs: Long,
+  ): LaserOverlaySnapshot {
+    if (!isWritableMarksExpired(current, nowMs)) return current
+    return current.copy(
+      writablePoints = emptyList(),
+      sharedTimerResetAtMs = 0L,
+      isActivelyWriting = false,
+    )
+  }
+
+  private fun appendBounded(
+    existing: List<LaserTrailPoint>,
+    point: LaserTrailPoint,
+  ): List<LaserTrailPoint> {
+    if (existing.size < MAX_WRITABLE_POINTS) {
+      return existing + point
+    }
+    val dropCount = existing.size - MAX_WRITABLE_POINTS + 1
+    return existing.drop(dropCount) + point
+  }
+}
+
+/**
+ * Pure-Kotlin helper preserved for backward compatibility with legacy laser trail callers.
  */
 object LaserTrailPruner {
   const val MIN_FADE_MS = 500L
@@ -157,9 +369,11 @@ object ToolColorPresets {
   )
 
   val laserColors: List<Long> = listOf(
-    0xFFEF4444L, // Crimson Laser
-    0xFFF97316L, // Solar Amber
-    0xFF22C55EL, // Emerald Beam
+    0xFFEF4444L, // Classic Crimson Laser
+    0xFFF97316L, // Solar Orange
+    0xFFEAB308L, // Sunburst Gold
+    0xFF22C55EL, // Emerald Laser
+    0xFF06B6D4L, // Cyan Beam
     0xFF3B82F6L, // Cobalt Beam
     0xFFA855F7L, // Ultraviolet Beam
     0xFFEC4899L, // Magenta Beam

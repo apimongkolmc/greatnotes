@@ -19,6 +19,7 @@ import com.example.greatnotes.core.handwriting.EditorTool
 import com.example.greatnotes.core.handwriting.EraserMode
 import com.example.greatnotes.core.handwriting.HandwritingRecognitionResult
 import com.example.greatnotes.core.handwriting.HandwritingRecognizer
+import com.example.greatnotes.core.handwriting.LaserOverlaySnapshot
 import com.example.greatnotes.core.handwriting.LaserTrailPoint
 import com.example.greatnotes.core.handwriting.LassoEngine
 import com.example.greatnotes.core.handwriting.LassoMode
@@ -89,6 +90,7 @@ data class WorkspaceUiState(
   val activeToolbarSection: ToolbarSection = ToolbarSection.PEN_AND_TOOLS,
   val contextualBarMode: ContextualBottomBarMode = ContextualBottomBarMode.HIDDEN,
   val liveLaserTrail: List<LaserTrailPoint> = emptyList(),
+  val liveLaserOverlay: LaserOverlaySnapshot = LaserOverlaySnapshot(),
   val penColorArgb: Long = ToolColorPresets.penColors[0],
   val pencilColorArgb: Long = 0xFF3A4150L,
   val highlighterColorArgb: Long = ToolColorPresets.highlighterColors[0],
@@ -413,6 +415,7 @@ class WorkspaceViewModel(
         viewport = nextViewport,
         selection = SelectionState(),
         liveLaserTrail = emptyList(),
+        liveLaserOverlay = LaserOverlaySnapshot(),
         openTabs = state.openTabs.map { tab ->
           if (tab.documentId == state.activeDocumentId) {
             tab.copy(activePageIndex = index, viewport = nextViewport)
@@ -517,6 +520,17 @@ class WorkspaceViewModel(
   fun updateLiveLaserTrail(points: List<LaserTrailPoint>) {
     if (_uiState.value.liveLaserTrail != points) {
       _uiState.update { it.copy(liveLaserTrail = points) }
+    }
+  }
+
+  fun updateLiveLaserOverlay(snapshot: LaserOverlaySnapshot) {
+    if (_uiState.value.liveLaserOverlay != snapshot) {
+      _uiState.update {
+        it.copy(
+          liveLaserOverlay = snapshot,
+          liveLaserTrail = snapshot.writablePoints,
+        )
+      }
     }
   }
 

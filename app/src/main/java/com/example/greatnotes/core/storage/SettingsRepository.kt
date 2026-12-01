@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.greatnotes.core.handwriting.LaserPointerMode
 import com.example.greatnotes.core.model.ExternalDisplayMode
 import com.example.greatnotes.core.model.PageNavigationDirection
 import com.example.greatnotes.core.model.PageOrientation
@@ -51,6 +52,7 @@ data class GreatnotesSettings(
   val pageNavigationDirection: PageNavigationDirection = PageNavigationDirection.HORIZONTAL,
   val laserFadeDurationMs: Long = 1200L,
   val laserColorArgb: Long = 0xFFEF4444L,
+  val laserPointerMode: LaserPointerMode = LaserPointerMode.POINTER,
   val externalDisplayMode: ExternalDisplayMode = ExternalDisplayMode.DEFAULT,
   val castViewLockScreenEnabled: Boolean = false,
   val horizontalCastingEnabled: Boolean = false,
@@ -84,6 +86,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     val PAGE_NAVIGATION_DIRECTION = stringPreferencesKey("page_navigation_direction")
     val LASER_FADE_DURATION_MS = longPreferencesKey("laser_fade_duration_ms")
     val LASER_COLOR_ARGB = longPreferencesKey("laser_color_argb")
+    val LASER_POINTER_MODE = stringPreferencesKey("laser_pointer_mode")
     val EXTERNAL_DISPLAY_MODE = stringPreferencesKey("external_display_mode")
     val CAST_VIEW_LOCK_SCREEN = booleanPreferencesKey("cast_view_lock_screen_enabled")
     val HORIZONTAL_CASTING = booleanPreferencesKey("horizontal_casting_enabled")
@@ -121,15 +124,14 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         runCatching { PageOrientation.valueOf(it) }.getOrNull()
       } ?: PageOrientation.PORTRAIT,
       autoSaveEnabled = prefs[Keys.AUTO_SAVE] ?: true,
-      toolbarDockPosition = prefs[Keys.TOOLBAR_DOCK_POSITION]?.let {
-        runCatching { ToolbarDockPosition.valueOf(it) }.getOrNull()
-      } ?: ToolbarDockPosition.TOP,
+      toolbarDockPosition = ToolbarDockPosition.fromStoredName(prefs[Keys.TOOLBAR_DOCK_POSITION]),
       toolbarCollapsed = prefs[Keys.TOOLBAR_COLLAPSED] ?: false,
       pageNavigationDirection = prefs[Keys.PAGE_NAVIGATION_DIRECTION]?.let {
         runCatching { PageNavigationDirection.valueOf(it) }.getOrNull()
       } ?: PageNavigationDirection.HORIZONTAL,
       laserFadeDurationMs = (prefs[Keys.LASER_FADE_DURATION_MS] ?: 1200L).coerceIn(400L, 3500L),
       laserColorArgb = prefs[Keys.LASER_COLOR_ARGB] ?: 0xFFEF4444L,
+      laserPointerMode = LaserPointerMode.fromStoredName(prefs[Keys.LASER_POINTER_MODE]),
       externalDisplayMode = ExternalDisplayMode.fromStoredName(prefs[Keys.EXTERNAL_DISPLAY_MODE]),
       castViewLockScreenEnabled = prefs[Keys.CAST_VIEW_LOCK_SCREEN] ?: false,
       horizontalCastingEnabled = prefs[Keys.HORIZONTAL_CASTING] ?: false,
@@ -218,6 +220,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
   suspend fun setLaserColorArgb(colorArgb: Long) {
     dataStore.edit { it[Keys.LASER_COLOR_ARGB] = colorArgb }
+  }
+
+  suspend fun setLaserPointerMode(mode: LaserPointerMode) {
+    dataStore.edit { it[Keys.LASER_POINTER_MODE] = mode.name }
   }
 
   suspend fun setExternalDisplayMode(mode: ExternalDisplayMode) {

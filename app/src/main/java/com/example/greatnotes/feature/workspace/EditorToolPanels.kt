@@ -62,10 +62,12 @@ import com.example.greatnotes.core.designsystem.ExpressiveFloatingToolbar
 import com.example.greatnotes.core.designsystem.ExpressiveMorphingChip
 import com.example.greatnotes.core.handwriting.EditorTool
 import com.example.greatnotes.core.handwriting.EraserMode
+import com.example.greatnotes.core.handwriting.LaserPointerMode
 import com.example.greatnotes.core.handwriting.LassoMode
 import com.example.greatnotes.core.handwriting.LayerAction
 import com.example.greatnotes.core.handwriting.SelectionFilter
 import com.example.greatnotes.core.handwriting.ShapeCreationMode
+import com.example.greatnotes.core.handwriting.SharedLaserTimerEngine
 import com.example.greatnotes.core.handwriting.ToolColorPresets
 import com.example.greatnotes.core.storage.GreatnotesSettings
 
@@ -92,6 +94,7 @@ fun ToolPropertiesFloatingPanel(
   onRevealAllTape: () -> Unit = {},
   onClearAllTape: () -> Unit = {},
   onSelectLaserColor: (Long) -> Unit = {},
+  onSelectLaserPointerMode: (LaserPointerMode) -> Unit = {},
   onChangeLaserFadeMs: (Long) -> Unit = {},
   onDismiss: () -> Unit,
   modifier: Modifier = Modifier,
@@ -389,11 +392,31 @@ fun ToolPropertiesFloatingPanel(
         }
 
         EditorTool.LASER -> {
+          Text("Laser Mode", style = MaterialTheme.typography.labelLarge)
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            LaserPointerMode.entries.forEach { mode ->
+              ExpressiveMorphingChip(
+                label = mode.label,
+                selected = settings.laserPointerMode == mode,
+                onClick = { onSelectLaserPointerMode(mode) },
+                modifier = Modifier.testTag("laser_mode_${mode.name.lowercase()}_chip"),
+              )
+            }
+          }
           Text(
-            text = "Temporary glowing pointer marks that fade automatically and never alter saved pages or exports.",
+            text = when (settings.laserPointerMode) {
+              LaserPointerMode.POINTER ->
+                "PowerPoint-style glowing laser dot that moves in real time without modifying notebook pages."
+              LaserPointerMode.WRITABLE ->
+                "Write temporary laser strokes over pages. All visible marks share one ${SharedLaserTimerEngine.SHARED_TIMER_MS / 1000L}-second timer — every new stroke resets it, and all marks disappear together after ${SharedLaserTimerEngine.SHARED_TIMER_MS / 1000L}s."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+          Text("Laser Colour", style = MaterialTheme.typography.labelLarge)
           ColorSwatchRow(
             palette = ToolColorPresets.laserColors,
             recentColors = emptyList(),
@@ -401,27 +424,6 @@ fun ToolPropertiesFloatingPanel(
             onSelect = onSelectLaserColor,
             onOpenCustomPicker = { showCustomColorDialog = true },
           )
-          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text("Fade Duration", style = MaterialTheme.typography.labelLarge)
-              Text(
-                text = String.format("%.1fs", settings.laserFadeDurationMs / 1000f),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-              )
-            }
-            Slider(
-              value = settings.laserFadeDurationMs.toFloat().coerceIn(500f, 3000f),
-              onValueChange = { onChangeLaserFadeMs(it.toLong()) },
-              valueRange = 500f..3000f,
-              steps = 9,
-              modifier = Modifier.testTag("laser_fade_duration_slider"),
-            )
-          }
         }
       }
     }

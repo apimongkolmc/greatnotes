@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
@@ -26,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +48,7 @@ fun SearchScreen(
   onQueryChange: (String) -> Unit,
   onOpenFolder: (String) -> Unit,
   onOpenDocument: (documentId: String, pageId: String?) -> Unit,
+  onNavigateBack: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   Column(
@@ -53,10 +56,29 @@ fun SearchScreen(
       .fillMaxSize()
       .padding(horizontal = 20.dp, vertical = 14.dp),
   ) {
-    Text(
-      text = "Search Library",
-      style = MaterialTheme.typography.headlineLarge,
-    )
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      IconButton(
+        onClick = onNavigateBack,
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .testTag("search_back_button"),
+      ) {
+        Icon(
+          imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+          contentDescription = "Back to Home",
+        )
+      }
+      Text(
+        text = "Search Library",
+        style = MaterialTheme.typography.headlineMedium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
     Spacer(modifier = Modifier.height(12.dp))
 
     OutlinedTextField(

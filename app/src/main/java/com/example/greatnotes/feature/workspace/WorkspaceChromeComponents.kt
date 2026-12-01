@@ -1,10 +1,17 @@
 package com.example.greatnotes.feature.workspace
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,9 +21,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.captionBar
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -45,7 +54,6 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Create
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Dock
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Gesture
@@ -81,12 +89,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -98,10 +113,13 @@ import com.example.greatnotes.core.audio.AudioRecorderState
 import com.example.greatnotes.core.designsystem.GreatnotesIcons
 import com.example.greatnotes.core.handwriting.EditorTool
 import com.example.greatnotes.core.model.DocumentType
+import com.example.greatnotes.core.model.FloatingToolbarSnapEngine
 import com.example.greatnotes.core.model.OpenTabSession
 import com.example.greatnotes.core.model.ToolbarDockPosition
 import com.example.greatnotes.core.model.ToolbarSection
 import com.example.ui.theme.ExpressiveMotion
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * First-row Document Top Bar with responsive Phone vs Tablet/Chromebook layout:
@@ -940,12 +958,13 @@ fun WorkspaceTabletTabsBar(
 }
 
 /**
- * Section 3.3 Repositionable & Collapsible Floating Tools Toolbar.
- * Supports Top, Bottom, Left Corner, and Right Corner dock positions; collapses cleanly while
- * preserving the selected tool and section.
+ * Greatnotes 2.0 Hold & Drop Repositionable & Collapsible Floating Tools Toolbar.
  *
- * Note: The Pen Settings button has been removed from this floating dock — tapping an already
- * selected tool opens its inline properties panel cleanly.
+ * - Press and hold anywhere on the floating toolbar to drag and drop it onto any of the
+ *   6 predefined snap positions: Top, Bottom, Top Left, Top Right, Bottom Left, Bottom Right.
+ * - While holding & dragging, all pointer events are consumed at [PointerEventPass.Initial]
+ *   so toolbar buttons are never accidentally triggered during repositioning.
+ * - The legacy toolbar position icon/menu has been completely removed with zero unused space.
  */
 @Composable
 fun RepositionableToolsToolbar(
@@ -968,25 +987,126 @@ fun RepositionableToolsToolbar(
   onInsertHyperlink: () -> Unit,
   onOpenStickers: () -> Unit,
   onOpenFlashcards: () -> Unit,
-  onChangeDockPosition: (ToolbarDockPosition) -> Unit,
   onToggleCollapsed: () -> Unit,
   modifier: Modifier = Modifier,
+  isDragging: Boolean = false,
+  onDragStarted: () -> Unit = {},
+  onDragDelta: (dx: Float, dy: Float) -> Unit = { _, _ -> },
+  onDragEnded: () -> Unit = {},
+  onDragCancelled: () -> Unit = {},
 ) {
   val windowProfile = LocalAdaptiveWindowProfile.current
-  val isVerticalDock = dockPosition == ToolbarDockPosition.LEFT_CORNER ||
-    dockPosition == ToolbarDockPosition.RIGHT_CORNER
-  var showDockMenu by remember { mutableStateOf(false) }
+  val haptics = LocalHapticFeedback.current
+  val isVerticalDock = FloatingToolbarSnapEngine.shouldUseVerticalLayout(
+    position = dockPosition,
+    availableWidthDp = windowProfile.widthDp,
+  )
 
-  val maxDockHeight = (windowProfile.heightDp * 0.72f).coerceAtLeast(168f).dp
+  val latestOnDragStarted by rememberUpdatedState(onDragStarted)
+  val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+  val latestOnDragEnded by rememberUpdatedState(onDragEnded)
+  val latestOnDragCancelled by rememberUpdatedState(onDragCancelled)
+
+  val maxDockHeight = (windowProfile.heightDp * 0.66f).coerceAtLeast(168f).dp
   val maxDockWidth = (windowProfile.widthDp - 20f).coerceAtLeast(180f).dp
+
+  val dragScale by animateFloatAsState(
+    targetValue = if (isDragging) 1.05f else 1f,
+    animationSpec = ExpressiveMotion.spatialSpring(),
+    label = "floatingToolbarDragScale",
+  )
+  val dragShadowElevation by animateDpAsState(
+    targetValue = if (isDragging) 14.dp else 6.dp,
+    animationSpec = ExpressiveMotion.effectsSpring(),
+    label = "floatingToolbarDragShadow",
+  )
+  val dragBorderColor by animateColorAsState(
+    targetValue = if (isDragging) {
+      MaterialTheme.colorScheme.primary
+    } else {
+      MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+    },
+    animationSpec = ExpressiveMotion.effectsSpring(),
+    label = "floatingToolbarDragBorder",
+  )
+  val containerColor by animateColorAsState(
+    targetValue = if (isDragging) {
+      MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.98f)
+    } else {
+      MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
+    },
+    animationSpec = ExpressiveMotion.effectsSpring(),
+    label = "floatingToolbarBg",
+  )
+
+  val holdAndDropModifier = Modifier.pointerInput(Unit) {
+    awaitEachGesture {
+      val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+      val pointerId = down.id
+      val downPos = down.position
+      val touchSlopSq = viewConfiguration.touchSlop * viewConfiguration.touchSlop
+      val holdTimeoutMs = viewConfiguration.longPressTimeoutMillis.coerceIn(280L, 420L)
+
+      var endedBeforeHold = false
+      withTimeoutOrNull(holdTimeoutMs) {
+        while (true) {
+          val event = awaitPointerEvent(PointerEventPass.Initial)
+          val change = event.changes.firstOrNull { it.id == pointerId }
+          if (change == null || !change.pressed) {
+            endedBeforeHold = true
+            break
+          }
+          val dx = change.position.x - downPos.x
+          val dy = change.position.y - downPos.y
+          if ((dx * dx + dy * dy) > touchSlopSq) {
+            endedBeforeHold = true
+            break
+          }
+        }
+      }
+
+      if (endedBeforeHold) return@awaitEachGesture
+
+      // Hold confirmed — enter Hold & Drop drag mode and consume pointer stream at Initial pass
+      // so child tool buttons never fire accidental clicks.
+      haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+      latestOnDragStarted()
+      try {
+        while (true) {
+          val event = awaitPointerEvent(PointerEventPass.Initial)
+          val change = event.changes.firstOrNull { it.id == pointerId }
+          if (change == null) {
+            latestOnDragEnded()
+            break
+          }
+          val delta = change.positionChange()
+          change.consume()
+          if (!change.pressed) {
+            latestOnDragEnded()
+            break
+          }
+          if (delta.x != 0f || delta.y != 0f) {
+            latestOnDragDelta(delta.x, delta.y)
+          }
+        }
+      } catch (e: CancellationException) {
+        latestOnDragCancelled()
+        throw e
+      }
+    }
+  }
 
   Surface(
     shape = RoundedCornerShape(26.dp),
-    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-    tonalElevation = 6.dp,
-    shadowElevation = 6.dp,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+    color = containerColor,
+    tonalElevation = if (isDragging) 10.dp else 6.dp,
+    shadowElevation = dragShadowElevation,
+    border = BorderStroke(if (isDragging) 2.dp else 1.dp, dragBorderColor),
     modifier = modifier
+      .graphicsLayer {
+        scaleX = dragScale
+        scaleY = dragScale
+      }
       .then(
         if (isVerticalDock) {
           Modifier.heightIn(max = maxDockHeight)
@@ -994,6 +1114,7 @@ fun RepositionableToolsToolbar(
           Modifier.widthIn(max = maxDockWidth)
         },
       )
+      .then(holdAndDropModifier)
       .testTag("workspace_tool_dock"),
   ) {
     if (isCollapsed) {
@@ -1010,7 +1131,7 @@ fun RepositionableToolsToolbar(
         ) {
           Icon(
             imageVector = activeToolIcon(activeTool),
-            contentDescription = "Expand toolbar (active: ${activeTool.label})",
+            contentDescription = "Expand toolbar (active: ${activeTool.label}). Press and hold to reposition.",
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(20.dp),
           )
@@ -1127,41 +1248,11 @@ fun RepositionableToolsToolbar(
           }
         }
 
-        // Toolbar Chrome Actions: Reposition Dock & Collapse (Pen Settings button removed)
-        Box {
-          ToolbarToolButton(
-            icon = Icons.Rounded.Dock,
-            label = "Move toolbar position",
-            selected = showDockMenu,
-            tag = "toolbar_reposition_button",
-            onClick = { showDockMenu = true },
-          )
-          DropdownMenu(
-            expanded = showDockMenu,
-            onDismissRequest = { showDockMenu = false },
-          ) {
-            ToolbarDockPosition.entries.forEach { pos ->
-              DropdownMenuItem(
-                text = {
-                  Text(
-                    text = if (pos == dockPosition) "✓ ${pos.displayName}" else pos.displayName,
-                    fontWeight = if (pos == dockPosition) FontWeight.SemiBold else FontWeight.Normal,
-                  )
-                },
-                onClick = {
-                  showDockMenu = false
-                  onChangeDockPosition(pos)
-                },
-                modifier = Modifier.testTag("dock_pos_${pos.name.lowercase()}"),
-              )
-            }
-          }
-        }
-
+        // Collapse action (Hold & Drop replaces the removed toolbar position icon)
         ToolbarToolButton(
           icon = if (isVerticalDock) {
             Icons.Rounded.UnfoldLess
-          } else if (dockPosition == ToolbarDockPosition.TOP) {
+          } else if (dockPosition.isTopRow) {
             Icons.Rounded.KeyboardArrowUp
           } else {
             Icons.Rounded.KeyboardArrowDown
@@ -1192,6 +1283,107 @@ fun RepositionableToolsToolbar(
           horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
           toolButtons()
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Translucent snap-zone target guide overlay displayed while the user holds and drags the
+ * floating toolbar, visually highlighting the nearest valid snap position among all 6 targets.
+ */
+@Composable
+fun FloatingToolbarSnapZonesOverlay(
+  visible: Boolean,
+  highlightedTarget: ToolbarDockPosition?,
+  contextualBottomBarVisible: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  AnimatedVisibility(
+    visible = visible,
+    enter = fadeIn(),
+    exit = fadeOut(),
+    modifier = modifier.fillMaxSize(),
+  ) {
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.14f))
+        .navigationBarsPadding()
+        .padding(
+          start = 12.dp,
+          end = 12.dp,
+          top = 12.dp,
+          bottom = if (contextualBottomBarVisible) 78.dp else 14.dp,
+        )
+        .testTag("floating_toolbar_snap_overlay"),
+    ) {
+      val zones = listOf(
+        ToolbarDockPosition.TOP_LEFT to Alignment.TopStart,
+        ToolbarDockPosition.TOP to Alignment.TopCenter,
+        ToolbarDockPosition.TOP_RIGHT to Alignment.TopEnd,
+        ToolbarDockPosition.BOTTOM_LEFT to Alignment.BottomStart,
+        ToolbarDockPosition.BOTTOM to Alignment.BottomCenter,
+        ToolbarDockPosition.BOTTOM_RIGHT to Alignment.BottomEnd,
+      )
+
+      zones.forEach { (position, alignment) ->
+        val isHighlighted = highlightedTarget == position
+        val pillBg by animateColorAsState(
+          targetValue = if (isHighlighted) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f)
+          } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+          },
+          animationSpec = ExpressiveMotion.effectsSpring(),
+          label = "snapZoneBg_${position.name}",
+        )
+        val pillBorder by animateColorAsState(
+          targetValue = if (isHighlighted) {
+            MaterialTheme.colorScheme.primary
+          } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+          },
+          animationSpec = ExpressiveMotion.effectsSpring(),
+          label = "snapZoneBorder_${position.name}",
+        )
+        val pillFg by animateColorAsState(
+          targetValue = if (isHighlighted) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+          } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+          },
+          animationSpec = ExpressiveMotion.effectsSpring(),
+          label = "snapZoneFg_${position.name}",
+        )
+        val pillScale by animateFloatAsState(
+          targetValue = if (isHighlighted) 1.06f else 0.96f,
+          animationSpec = ExpressiveMotion.spatialSpring(),
+          label = "snapZoneScale_${position.name}",
+        )
+
+        Surface(
+          shape = RoundedCornerShape(20.dp),
+          color = pillBg,
+          contentColor = pillFg,
+          tonalElevation = if (isHighlighted) 6.dp else 1.dp,
+          border = BorderStroke(if (isHighlighted) 2.dp else 1.dp, pillBorder),
+          modifier = Modifier
+            .align(alignment)
+            .graphicsLayer {
+              scaleX = pillScale
+              scaleY = pillScale
+            }
+            .testTag("snap_zone_${position.name.lowercase()}"),
+        ) {
+          Text(
+            text = position.displayName,
+            style = MaterialTheme.typography.labelMedium.copy(
+              fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.Medium,
+            ),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+          )
         }
       }
     }

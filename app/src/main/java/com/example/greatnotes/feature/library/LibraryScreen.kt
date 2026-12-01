@@ -53,6 +53,8 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Workspaces
@@ -61,13 +63,17 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +87,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -100,6 +107,57 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Ordered top-right action slots in the Greatnotes 2.0 Home Screen Header:
+ * `[Greatnotes] ... [Search] [New] [Settings]`
+ */
+enum class HomeHeaderActionSlot {
+  SEARCH,
+  NEW,
+  SETTINGS,
+}
+
+/**
+ * Responsive Home Screen Header density tier adapting across phones, tablets, portrait/landscape,
+ * different DPIs, and resizable multi-window layouts.
+ */
+enum class HomeHeaderDensity {
+  COMPACT_PHONE,
+  STANDARD_PHONE,
+  TABLET_AND_DESKTOP,
+}
+
+object HomeHeaderLayoutEngine {
+  /** Exact required left-to-right action ordering on the right side of the Home Screen Header. */
+  val topRightActionOrder: List<HomeHeaderActionSlot> = listOf(
+    HomeHeaderActionSlot.SEARCH,
+    HomeHeaderActionSlot.NEW,
+    HomeHeaderActionSlot.SETTINGS,
+  )
+
+  fun resolveHeaderDensity(
+    widthDp: Float,
+    heightDp: Float,
+    fontScale: Float = 1f,
+  ): HomeHeaderDensity {
+    val safeFont = fontScale.coerceAtLeast(0.85f)
+    val effectiveWidth = widthDp / safeFont
+    return when {
+      widthDp >= 640f && effectiveWidth >= 560f -> HomeHeaderDensity.TABLET_AND_DESKTOP
+      effectiveWidth < 400f || widthDp < 390f || heightDp < 440f -> HomeHeaderDensity.COMPACT_PHONE
+      else -> HomeHeaderDensity.STANDARD_PHONE
+    }
+  }
+
+  fun showActionLabels(density: HomeHeaderDensity): Boolean =
+    density == HomeHeaderDensity.TABLET_AND_DESKTOP
+
+  fun newButtonLabel(density: HomeHeaderDensity): String = when (density) {
+    HomeHeaderDensity.TABLET_AND_DESKTOP -> "New Notebook"
+    HomeHeaderDensity.STANDARD_PHONE, HomeHeaderDensity.COMPACT_PHONE -> "New"
+  }
+}
+
 @Composable
 fun LibraryScreen(
   uiState: LibraryUiState,
@@ -108,6 +166,8 @@ fun LibraryScreen(
   viewModel: LibraryViewModel,
   onOpenDocument: (String) -> Unit,
   onResumeWorkspace: () -> Unit,
+  onOpenSearch: () -> Unit = {},
+  onOpenSettings: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var showCreateMenu by remember { mutableStateOf(false) }
@@ -147,6 +207,13 @@ fun LibraryScreen(
   }
 
   val windowProfile = LocalAdaptiveWindowProfile.current
+  val headerDensity = HomeHeaderLayoutEngine.resolveHeaderDensity(
+    widthDp = windowProfile.widthDp,
+    heightDp = windowProfile.heightDp,
+    fontScale = windowProfile.fontScale,
+  )
+  val isCompactPhone = headerDensity == HomeHeaderDensity.COMPACT_PHONE
+  val showLabeledHeaderActions = HomeHeaderLayoutEngine.showActionLabels(headerDensity)
 
   Box(modifier = modifier.fillMaxSize()) {
     Column(
@@ -154,22 +221,182 @@ fun LibraryScreen(
         .fillMaxSize()
         .padding(horizontal = windowProfile.horizontalContentPaddingDp),
     ) {
-      Spacer(modifier = Modifier.height(if (windowProfile.isCompactHeight) 8.dp else 12.dp))
+      Spacer(modifier = Modifier.height(if (windowProfile.isCompactHeight) 6.dp else 10.dp))
 
-      // Top Section Header + Controls
-      val isCompactPhone = windowProfile.widthDp < 390f || (windowProfile.widthDp / windowProfile.fontScale) < 350f
-      val headerTextStyle = when {
-        isCompactPhone -> MaterialTheme.typography.headlineSmall
-        windowProfile.widthDp < 600f -> MaterialTheme.typography.headlineMedium
-        else -> MaterialTheme.typography.headlineLarge
+      // Greatnotes 2.0 Home Screen Header:
+      // LEFT: Greatnotes title  |  RIGHT (exact order): [Search] [New] [Settings]
+      val brandTitleStyle = when (headerDensity) {
+        HomeHeaderDensity.COMPACT_PHONE -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+        HomeHeaderDensity.STANDARD_PHONE -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+        HomeHeaderDensity.TABLET_AND_DESKTOP -> MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
       }
+
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("home_screen_header"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+          text = "Greatnotes",
+          style = brandTitleStyle,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier
+            .weight(1f)
+            .padding(end = 8.dp)
+            .testTag("home_header_title"),
+        )
+
+        // Exact left-to-right order: [Search] [New] [Settings]
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(if (showLabeledHeaderActions) 10.dp else 6.dp),
+          modifier = Modifier.testTag("home_header_actions_row"),
+        ) {
+          // 1. Search (immediately left of New)
+          if (showLabeledHeaderActions) {
+            FilledTonalButton(
+              onClick = onOpenSearch,
+              shape = CircleShape,
+              contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .adaptiveFocusableHighlight(CircleShape)
+                .testTag("home_header_search_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                modifier = Modifier.size(19.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Search", maxLines = 1)
+            }
+          } else {
+            FilledTonalIconButton(
+              onClick = onOpenSearch,
+              colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+              ),
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .adaptiveFocusableHighlight(CircleShape)
+                .testTag("home_header_search_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = "Search library",
+              )
+            }
+          }
+
+          // 2. New (middle, between Search and Settings)
+          Box(modifier = Modifier.testTag("home_header_new_button")) {
+            ExpressiveSplitActionButton(
+              primaryLabel = HomeHeaderLayoutEngine.newButtonLabel(headerDensity),
+              onPrimaryClick = { createDocType = DocumentType.NOTEBOOK },
+              onMenuClick = { showCreateMenu = true },
+            )
+            DropdownMenu(
+              expanded = showCreateMenu,
+              onDismissRequest = { showCreateMenu = false },
+            ) {
+              DropdownMenuItem(
+                text = { Text("New Notebook") },
+                leadingIcon = { Icon(Icons.Rounded.AutoStories, contentDescription = null) },
+                onClick = {
+                  showCreateMenu = false
+                  createDocType = DocumentType.NOTEBOOK
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("Import PDF") },
+                leadingIcon = { Icon(Icons.Rounded.PictureAsPdf, contentDescription = null) },
+                onClick = {
+                  showCreateMenu = false
+                  pdfImportLauncher.launch(arrayOf("application/pdf"))
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("New Folder") },
+                leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null) },
+                onClick = {
+                  showCreateMenu = false
+                  showCreateFolder = true
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("New Whiteboard") },
+                leadingIcon = { Icon(Icons.Rounded.Workspaces, contentDescription = null) },
+                onClick = {
+                  showCreateMenu = false
+                  createDocType = DocumentType.WHITEBOARD
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("New Text Document") },
+                leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
+                onClick = {
+                  showCreateMenu = false
+                  createDocType = DocumentType.TEXT_DOC
+                },
+              )
+            }
+          }
+
+          // 3. Settings (immediately right of New)
+          if (showLabeledHeaderActions) {
+            FilledTonalButton(
+              onClick = onOpenSettings,
+              shape = CircleShape,
+              contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .adaptiveFocusableHighlight(CircleShape)
+                .testTag("home_header_settings_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Settings,
+                contentDescription = null,
+                modifier = Modifier.size(19.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Settings", maxLines = 1)
+            }
+          } else {
+            FilledTonalIconButton(
+              onClick = onOpenSettings,
+              colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+              ),
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .adaptiveFocusableHighlight(CircleShape)
+                .testTag("home_header_settings_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Settings,
+                contentDescription = "Open settings",
+              )
+            }
+          }
+        }
+      }
+
+      Spacer(modifier = Modifier.height(if (isCompactPhone) 6.dp else 10.dp))
+
+      // Section / Folder Context Sub-Header + Resume Open Tabs / Empty Trash Actions
       val summaryCountText = com.example.greatnotes.core.adaptive.AdaptiveWindowProfileEngine.formatLibrarySummaryCount(
         folderCount = uiState.folders.size,
         noteCount = uiState.documents.size,
         widthDp = windowProfile.widthDp,
         fontScale = windowProfile.fontScale,
       )
-
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -178,7 +405,11 @@ fun LibraryScreen(
         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
           Text(
             text = uiState.breadcrumb.lastOrNull()?.name ?: uiState.section.label,
-            style = headerTextStyle,
+            style = if (isCompactPhone) {
+              MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+            } else {
+              MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+            },
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -226,59 +457,6 @@ fun LibraryScreen(
               Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(modifier = Modifier.width(6.dp))
               Text("Empty Trash")
-            }
-          } else if (uiState.section != LibrarySection.TRASH) {
-            Box {
-              ExpressiveSplitActionButton(
-                primaryLabel = if (isExpandedWidth) "New Notebook" else "New",
-                onPrimaryClick = { createDocType = DocumentType.NOTEBOOK },
-                onMenuClick = { showCreateMenu = true },
-              )
-              DropdownMenu(
-                expanded = showCreateMenu,
-                onDismissRequest = { showCreateMenu = false },
-              ) {
-                DropdownMenuItem(
-                  text = { Text("New Notebook") },
-                  leadingIcon = { Icon(Icons.Rounded.AutoStories, contentDescription = null) },
-                  onClick = {
-                    showCreateMenu = false
-                    createDocType = DocumentType.NOTEBOOK
-                  },
-                )
-                DropdownMenuItem(
-                  text = { Text("Import PDF") },
-                  leadingIcon = { Icon(Icons.Rounded.PictureAsPdf, contentDescription = null) },
-                  onClick = {
-                    showCreateMenu = false
-                    pdfImportLauncher.launch(arrayOf("application/pdf"))
-                  },
-                )
-                DropdownMenuItem(
-                  text = { Text("New Folder") },
-                  leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null) },
-                  onClick = {
-                    showCreateMenu = false
-                    showCreateFolder = true
-                  },
-                )
-                DropdownMenuItem(
-                  text = { Text("New Whiteboard") },
-                  leadingIcon = { Icon(Icons.Rounded.Workspaces, contentDescription = null) },
-                  onClick = {
-                    showCreateMenu = false
-                    createDocType = DocumentType.WHITEBOARD
-                  },
-                )
-                DropdownMenuItem(
-                  text = { Text("New Text Document") },
-                  leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
-                  onClick = {
-                    showCreateMenu = false
-                    createDocType = DocumentType.TEXT_DOC
-                  },
-                )
-              }
             }
           }
         }

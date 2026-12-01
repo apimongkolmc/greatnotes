@@ -20,8 +20,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.example.R
+import com.example.greatnotes.core.handwriting.LaserDotState
+import com.example.greatnotes.core.handwriting.LaserOverlaySnapshot
 import com.example.greatnotes.core.handwriting.LaserTrailPoint
 import com.example.greatnotes.core.handwriting.LaserTrailPruner
+import com.example.greatnotes.core.handwriting.SharedLaserTimerEngine
 import com.example.greatnotes.core.handwriting.LassoMode
 import com.example.greatnotes.core.handwriting.SelectionState
 import com.example.greatnotes.core.model.CanvasRect
@@ -81,6 +84,7 @@ data class ExternalDisplayFrameSnapshot(
   val hostCanvasHeightPx: Float = 0f,
   val laserTrail: List<LaserTrailPoint> = emptyList(),
   val laserFadeDurationMs: Long = 1400L,
+  val laserOverlay: LaserOverlaySnapshot = LaserOverlaySnapshot(),
   val isFrozen: Boolean = false,
   val freezingPhase: CastFreezingPhase = CastFreezingPhase.NONE,
   val isSuspendedBlank: Boolean = false,
@@ -103,6 +107,7 @@ data class ExternalDisplayFrameSnapshot(
     payload = liveEditingOverlay.inProgressPayload ?: payload,
     liveEditingOverlay = LiveCanvasEditingOverlay(),
     laserTrail = emptyList(),
+    laserOverlay = LaserOverlaySnapshot(),
     isFrozen = true,
     freezingPhase = CastFreezingPhase.FREEZING_IN_PROGRESS,
     isSuspendedBlank = false,
@@ -121,6 +126,7 @@ data class ExternalDisplayFrameSnapshot(
     payload = liveEditingOverlay.inProgressPayload ?: payload,
     liveEditingOverlay = LiveCanvasEditingOverlay(),
     laserTrail = emptyList(),
+    laserOverlay = LaserOverlaySnapshot(),
     isFrozen = true,
     freezingPhase = phase,
     isSuspendedBlank = false,
@@ -941,17 +947,78 @@ private class ExternalPageCanvasView(
   }
 
   private fun drawLaserOverlay(canvas: Canvas, vpScale: Float) {
+    val overlay = frame.laserOverlay
+    val now = System.currentTimeMillis()
+    val baseScale = vpScale.coerceAtLeast(0.35f)
+
+    if (!overlay.isEmpty) {
+      val pruned = SharedLaserTimerEngine.pruneIfExpired(overlay, now)
+      val marksAlpha = SharedLaserTimerEngine.sharedMarksAlpha(pruned, now)
+      val writablePoints = pruned.writablePoints
+
+      if (writablePoints.isNotEmpty() && marksAlpha > 0.01f) {
+        val glowWidth = (15f / baseScale).coerceIn(5.5f, 26f)
+        val coreWidth = (4.8f / baseScale).coerceIn(2.2f, 9.5f)
+        val innerHighlightWidth = (coreWidth * 0.42f).coerceAtLeast(1.1f)
+
+        var idx = 0
+        while (idx < writablePoints.size) {
+          val curr = writablePoints[idx]
+          val prev = if (idx > 0) writablePoints[idx - 1] else null
+          val baseColor = curr.colorArgb.toInt()
+          val r = Color.red(baseColor)
+          val g = Color.green(baseColor)
+          val b = Color.blue(baseColor)
+
+          if (prev != null && !curr.isStrokeBreak) {
+            laserGlowPaint.color = Color.argb((marksAlpha * 104f).toInt().coerceIn(0, 255), r, g, b)
+            laserGlowPaint.strokeWidth = glowWidth
+            canvas.drawLine(prev.pageX, prev.pageY, curr.pageX, curr.pageY, laserGlowPaint)
+
+            laserCorePaint.color = Color.argb((marksAlpha * 248f).toInt().coerceIn(0, 255), r, g, b)
+            laserCorePaint.strokeWidth = coreWidth
+            canvas.drawLine(prev.pageX, prev.pageY, curr.pageX, curr.pageY, laserCorePaint)
+
+            laserCorePaint.color = Color.argb((marksAlpha * 210f).toInt().coerceIn(0, 255), 255, 255, 255)
+            laserCorePaint.strokeWidth = innerHighlightWidth
+            canvas.drawLine(prev.pageX, prev.pageY, curr.pageX, curr.pageY, laserCorePaint)
+          } else {
+            val isIsolatedPoint = (idx + 1 >= writablePoints.size) || writablePoints[idx + 1].isStrokeBreak
+            if (isIsolatedPoint) {
+              laserDotPaint.color = Color.argb((marksAlpha * 104f).toInt().coerceIn(0, 255), r, g, b)
+              canvas.drawCircle(curr.pageX, curr.pageY, glowWidth * 0.5f, laserDotPaint)
+
+              laserDotPaint.color = Color.argb((marksAlpha * 248f).toInt().coerceIn(0, 255), r, g, b)
+              canvas.drawCircle(curr.pageX, curr.pageY, coreWidth * 0.55f, laserDotPaint)
+            }
+          }
+          idx++
+        }
+
+        if (!pruned.isActivelyWriting) {
+          val remainingMs = SharedLaserTimerEngine.remainingTimerMs(pruned, now)
+          if (remainingMs > SharedLaserTimerEngine.SIMULTANEOUS_FADE_OUT_MS) {
+            postInvalidateDelayed((remainingMs - SharedLaserTimerEngine.SIMULTANEOUS_FADE_OUT_MS).coerceAtLeast(16L))
+          } else {
+            postInvalidateOnAnimation()
+          }
+        }
+      }
+
+      pruned.pointerDot?.let { dot ->
+        drawPowerPointLaserDot(canvas, dot, baseScale)
+      }
+      return
+    }
+
+    // Backward-compatible fallback for legacy trail-only snapshots
     val trail = frame.laserTrail
     if (trail.isEmpty()) return
-
-    val now = System.currentTimeMillis()
     val activeTrail = LaserTrailPruner.pruneExpired(trail, now, frame.laserFadeDurationMs)
     if (activeTrail.isEmpty()) return
 
-    val baseScale = vpScale.coerceAtLeast(0.35f)
     val glowWidth = (15f / baseScale).coerceIn(5f, 26f)
     val coreWidth = (4.8f / baseScale).coerceIn(2f, 9.5f)
-
     for (i in 1 until activeTrail.size) {
       val prev = activeTrail[i - 1]
       val curr = activeTrail[i]
@@ -976,23 +1043,43 @@ private class ExternalPageCanvasView(
     val head = activeTrail.last()
     val headAlpha = LaserTrailPruner.alphaForPoint(head, now, frame.laserFadeDurationMs)
     if (headAlpha > 0.02f) {
-      val baseColor = head.colorArgb.toInt()
-      val r = Color.red(baseColor)
-      val g = Color.green(baseColor)
-      val b = Color.blue(baseColor)
-      val haloRadius = (13f / baseScale).coerceIn(5f, 22f)
-      val dotRadius = (4.8f / baseScale).coerceIn(2.2f, 8.5f)
-
-      laserDotPaint.color = Color.argb((headAlpha * 115f).toInt().coerceIn(0, 255), r, g, b)
-      canvas.drawCircle(head.pageX, head.pageY, haloRadius, laserDotPaint)
-
-      laserDotPaint.color = Color.argb((headAlpha * 255f).toInt().coerceIn(0, 255), r, g, b)
-      canvas.drawCircle(head.pageX, head.pageY, dotRadius, laserDotPaint)
-
-      laserDotPaint.color = Color.argb((headAlpha * 240f).toInt().coerceIn(0, 255), 255, 255, 255)
-      canvas.drawCircle(head.pageX, head.pageY, dotRadius * 0.45f, laserDotPaint)
+      drawPowerPointLaserDot(
+        canvas = canvas,
+        dot = LaserDotState(head.pageX, head.pageY, head.colorArgb),
+        baseScale = baseScale,
+        alphaScale = headAlpha,
+      )
     }
 
     postInvalidateOnAnimation()
+  }
+
+  private fun drawPowerPointLaserDot(
+    canvas: Canvas,
+    dot: LaserDotState,
+    baseScale: Float,
+    alphaScale: Float = 1f,
+  ) {
+    val baseColor = dot.colorArgb.toInt()
+    val r = Color.red(baseColor)
+    val g = Color.green(baseColor)
+    val b = Color.blue(baseColor)
+
+    val outerHaloRadius = (16f / baseScale).coerceIn(6.5f, 26f)
+    val midGlowRadius = (9.5f / baseScale).coerceIn(4.2f, 15.5f)
+    val coreRadius = (5.4f / baseScale).coerceIn(2.6f, 9.5f)
+    val specularRadius = (coreRadius * 0.48f).coerceAtLeast(1.3f)
+
+    laserDotPaint.color = Color.argb((alphaScale * 58f).toInt().coerceIn(0, 255), r, g, b)
+    canvas.drawCircle(dot.pageX, dot.pageY, outerHaloRadius, laserDotPaint)
+
+    laserDotPaint.color = Color.argb((alphaScale * 135f).toInt().coerceIn(0, 255), r, g, b)
+    canvas.drawCircle(dot.pageX, dot.pageY, midGlowRadius, laserDotPaint)
+
+    laserDotPaint.color = Color.argb((alphaScale * 255f).toInt().coerceIn(0, 255), r, g, b)
+    canvas.drawCircle(dot.pageX, dot.pageY, coreRadius, laserDotPaint)
+
+    laserDotPaint.color = Color.argb((alphaScale * 245f).toInt().coerceIn(0, 255), 255, 255, 255)
+    canvas.drawCircle(dot.pageX, dot.pageY, specularRadius, laserDotPaint)
   }
 }

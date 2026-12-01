@@ -23,8 +23,11 @@ import com.example.greatnotes.core.display.LiveCanvasEditingOverlay
 import com.example.greatnotes.core.handwriting.EditorTool
 import com.example.greatnotes.core.handwriting.EraserEngine
 import com.example.greatnotes.core.handwriting.EraserMode
+import com.example.greatnotes.core.handwriting.LaserDotState
+import com.example.greatnotes.core.handwriting.LaserOverlaySnapshot
+import com.example.greatnotes.core.handwriting.LaserPointerMode
 import com.example.greatnotes.core.handwriting.LaserTrailPoint
-import com.example.greatnotes.core.handwriting.LaserTrailPruner
+import com.example.greatnotes.core.handwriting.SharedLaserTimerEngine
 import com.example.greatnotes.core.handwriting.LassoEngine
 import com.example.greatnotes.core.handwriting.LassoMode
 import com.example.greatnotes.core.handwriting.SelectionFilter
@@ -159,8 +162,17 @@ class GreatnotesCanvasView(context: Context) : View(context) {
 
   // Inline Laser Pointer ephemeral state (page-space coordinates, never saved)
   private var isLaserActive: Boolean = false
-  private val laserTrail = ArrayList<LaserTrailPoint>(192)
+  private var laserOverlay: LaserOverlaySnapshot = LaserOverlaySnapshot()
   private var lastEmittedLaserEmpty: Boolean = true
+  private val laserExpiryRunnable = Runnable {
+    val now = System.currentTimeMillis()
+    val pruned = SharedLaserTimerEngine.pruneIfExpired(laserOverlay, now)
+    if (pruned != laserOverlay) {
+      laserOverlay = pruned
+      notifyLaserOverlayChanged()
+    }
+    invalidate()
+  }
 
   // Study Tape drag state
   private var isDrawingTape: Boolean = false
@@ -184,6 +196,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   var activeColorArgb: Long = 0xFF171A21L
   var tapeColorArgb: Long = ToolColorPresets.tapeColors[0]
   var laserColorArgb: Long = ToolColorPresets.laserColors[0]
+  var laserPointerMode: LaserPointerMode = LaserPointerMode.POINTER
   var laserFadeDurationMs: Long = 1400L
   var pageNavigationDirection: PageNavigationDirection = PageNavigationDirection.HORIZONTAL
   var canCreatePageByEdgeDrag: Boolean = false
@@ -216,6 +229,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   var onEdgeDragProgress: ((EdgeDragDirection, Float) -> Unit)? = null
   var onEdgeDragCommit: ((EdgeDragDirection) -> Unit)? = null
   var onLaserTrailUpdated: ((List<LaserTrailPoint>) -> Unit)? = null
+  var onLaserOverlayChanged: ((LaserOverlaySnapshot) -> Unit)? = null
   var onLiveEditingOverlayChanged: ((LiveCanvasEditingOverlay) -> Unit)? = null
   var onTextBoxTapped: ((TextBoxObject) -> Unit)? = null
   var onCreateTextBoxAt: ((Float, Float) -> Unit)? = null
@@ -428,6 +442,12 @@ class GreatnotesCanvasView(context: Context) : View(context) {
 
     if (dimensionsChanged || payloadChanged || mediaChanged || pageIdChangedFromExternal) {
       cacheDirty = true
+    }
+    if (pageIdChangedFromExternal && !laserOverlay.isEmpty) {
+      removeCallbacks(laserExpiryRunnable)
+      isLaserActive = false
+      laserOverlay = LaserOverlaySnapshot(mode = laserPointerMode)
+      notifyLaserOverlayChanged()
     }
 
     // Do not overwrite live viewport if the page change was initiated by continuous scroll or swipe animation inside this View
@@ -705,6 +725,33 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   override fun onHoverEvent(event: MotionEvent): Boolean {
     if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) {
       lastStylusTimeMs = System.currentTimeMillis()
+    }
+    if (activeTool == EditorTool.LASER && laserPointerMode == LaserPointerMode.POINTER && width > 0 && height > 0) {
+      val now = System.currentTimeMillis()
+      when (event.actionMasked) {
+        MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+          val px = viewport.screenToPageX(event.x)
+          val py = viewport.screenToPageY(event.y)
+          laserOverlay = SharedLaserTimerEngine.updatePointerDot(
+            current = laserOverlay,
+            pageX = px,
+            pageY = py,
+            colorArgb = laserColorArgb,
+            nowMs = now,
+          )
+          notifyLaserOverlayChanged()
+          postInvalidateOnAnimation()
+          return true
+        }
+        MotionEvent.ACTION_HOVER_EXIT -> {
+          if (laserOverlay.pointerDot != null && !isLaserActive) {
+            laserOverlay = SharedLaserTimerEngine.clearPointerDot(laserOverlay, now)
+            notifyLaserOverlayChanged()
+            postInvalidateOnAnimation()
+          }
+          return true
+        }
+      }
     }
     return super.onHoverEvent(event)
   }
@@ -1676,108 +1723,206 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     velocityTracker = null
   }
 
-  // region Inline Laser Pointer (Ephemeral Page-Space Trail)
+  // region Inline Laser Pointer (PowerPoint Dot + Writable Mode with Shared 5s Timer — Never Saved)
   private fun startLaserPointer(event: MotionEvent) {
     isLaserActive = true
+    removeCallbacks(laserExpiryRunnable)
     val now = System.currentTimeMillis()
     val px = viewport.screenToPageX(event.x)
     val py = viewport.screenToPageY(event.y)
-    appendLaserSample(LaserTrailPoint(px, py, now, laserColorArgb, isStrokeBreak = true))
-    notifyLaserTrailChanged()
+    laserOverlay = when (laserPointerMode) {
+      LaserPointerMode.POINTER -> SharedLaserTimerEngine.updatePointerDot(
+        current = laserOverlay,
+        pageX = px,
+        pageY = py,
+        colorArgb = laserColorArgb,
+        nowMs = now,
+      )
+      LaserPointerMode.WRITABLE -> SharedLaserTimerEngine.startWritableStroke(
+        current = laserOverlay,
+        pageX = px,
+        pageY = py,
+        colorArgb = laserColorArgb,
+        nowMs = now,
+      )
+    }
+    notifyLaserOverlayChanged()
     postInvalidateOnAnimation()
   }
 
   private fun continueLaserPointer(event: MotionEvent) {
     val now = System.currentTimeMillis()
-    for (h in 0 until event.historySize) {
-      val hx = viewport.screenToPageX(event.getHistoricalX(h))
-      val hy = viewport.screenToPageY(event.getHistoricalY(h))
-      appendLaserSample(LaserTrailPoint(hx, hy, now, laserColorArgb, isStrokeBreak = false))
+    when (laserPointerMode) {
+      LaserPointerMode.POINTER -> {
+        val px = viewport.screenToPageX(event.x)
+        val py = viewport.screenToPageY(event.y)
+        laserOverlay = SharedLaserTimerEngine.updatePointerDot(
+          current = laserOverlay,
+          pageX = px,
+          pageY = py,
+          colorArgb = laserColorArgb,
+          nowMs = now,
+        )
+      }
+      LaserPointerMode.WRITABLE -> {
+        var updated = laserOverlay
+        for (h in 0 until event.historySize) {
+          val hx = viewport.screenToPageX(event.getHistoricalX(h))
+          val hy = viewport.screenToPageY(event.getHistoricalY(h))
+          updated = SharedLaserTimerEngine.continueWritableStroke(
+            current = updated,
+            pageX = hx,
+            pageY = hy,
+            colorArgb = laserColorArgb,
+            nowMs = now,
+          )
+        }
+        val px = viewport.screenToPageX(event.x)
+        val py = viewport.screenToPageY(event.y)
+        laserOverlay = SharedLaserTimerEngine.continueWritableStroke(
+          current = updated,
+          pageX = px,
+          pageY = py,
+          colorArgb = laserColorArgb,
+          nowMs = now,
+        )
+      }
     }
-    val px = viewport.screenToPageX(event.x)
-    val py = viewport.screenToPageY(event.y)
-    appendLaserSample(LaserTrailPoint(px, py, now, laserColorArgb, isStrokeBreak = false))
-    notifyLaserTrailChanged()
+    notifyLaserOverlayChanged()
     postInvalidateOnAnimation()
   }
 
   private fun finishLaserPointer() {
     isLaserActive = false
+    val now = System.currentTimeMillis()
+    laserOverlay = when (laserPointerMode) {
+      LaserPointerMode.POINTER -> SharedLaserTimerEngine.clearPointerDot(laserOverlay, now)
+      LaserPointerMode.WRITABLE -> SharedLaserTimerEngine.finishWritableStroke(laserOverlay, now)
+    }
+    scheduleSharedLaserExpiryIfNeeded(now)
+    notifyLaserOverlayChanged()
     postInvalidateOnAnimation()
   }
 
-  private fun appendLaserSample(sample: LaserTrailPoint) {
-    laserTrail.add(sample)
-    if (laserTrail.size > 360) {
-      laserTrail.subList(0, laserTrail.size - 360).clear()
+  private fun scheduleSharedLaserExpiryIfNeeded(nowMs: Long) {
+    removeCallbacks(laserExpiryRunnable)
+    if (laserOverlay.writablePoints.isEmpty() || laserOverlay.isActivelyWriting) return
+    val remainingMs = SharedLaserTimerEngine.remainingTimerMs(laserOverlay, nowMs)
+    if (remainingMs <= 0L) {
+      post(laserExpiryRunnable)
+      return
     }
+    val wakeDelayMs = if (remainingMs > SharedLaserTimerEngine.SIMULTANEOUS_FADE_OUT_MS) {
+      (remainingMs - SharedLaserTimerEngine.SIMULTANEOUS_FADE_OUT_MS).coerceAtLeast(16L)
+    } else {
+      16L
+    }
+    postDelayed(laserExpiryRunnable, wakeDelayMs)
   }
 
-  private fun notifyLaserTrailChanged() {
-    val empty = laserTrail.isEmpty()
+  private fun notifyLaserOverlayChanged() {
+    val empty = laserOverlay.isEmpty
     if (!empty || !lastEmittedLaserEmpty) {
       lastEmittedLaserEmpty = empty
-      onLaserTrailUpdated?.invoke(laserTrail.toList())
+      onLaserOverlayChanged?.invoke(laserOverlay)
+      onLaserTrailUpdated?.invoke(laserOverlay.writablePoints)
     }
   }
 
   private fun drawLaserOverlay(canvas: Canvas, vpScale: Float) {
-    if (laserTrail.isEmpty()) return
+    if (laserOverlay.isEmpty) return
     val now = System.currentTimeMillis()
-    val kept = LaserTrailPruner.pruneExpired(laserTrail, now, laserFadeDurationMs)
-    if (kept.size != laserTrail.size) {
-      laserTrail.clear()
-      laserTrail.addAll(kept)
-      notifyLaserTrailChanged()
+    val pruned = SharedLaserTimerEngine.pruneIfExpired(laserOverlay, now)
+    if (pruned != laserOverlay) {
+      laserOverlay = pruned
+      notifyLaserOverlayChanged()
     }
-    if (laserTrail.isEmpty()) return
+    if (laserOverlay.isEmpty) return
 
     val baseScale = vpScale.coerceAtLeast(0.35f)
-    val glowWidth = (14f / baseScale).coerceIn(5f, 24f)
-    val coreWidth = (4.5f / baseScale).coerceIn(2f, 9f)
+    val marksAlpha = SharedLaserTimerEngine.sharedMarksAlpha(laserOverlay, now)
+    val writablePoints = laserOverlay.writablePoints
 
-    for (i in 1 until laserTrail.size) {
-      val prev = laserTrail[i - 1]
-      val curr = laserTrail[i]
-      if (curr.isStrokeBreak) continue
-      val alphaNorm = LaserTrailPruner.alphaForPoint(curr, now, laserFadeDurationMs)
-      if (alphaNorm <= 0.01f) continue
+    if (writablePoints.isNotEmpty() && marksAlpha > 0.01f) {
+      val glowWidth = (14.5f / baseScale).coerceIn(5.2f, 24f)
+      val coreWidth = (4.6f / baseScale).coerceIn(2.1f, 9.0f)
+      val innerHighlightWidth = (coreWidth * 0.42f).coerceAtLeast(1.1f)
 
-      val baseColor = curr.colorArgb.toInt()
-      val r = Color.red(baseColor)
-      val g = Color.green(baseColor)
-      val b = Color.blue(baseColor)
+      var idx = 0
+      while (idx < writablePoints.size) {
+        val curr = writablePoints[idx]
+        val prev = if (idx > 0) writablePoints[idx - 1] else null
+        val baseColor = curr.colorArgb.toInt()
+        val r = Color.red(baseColor)
+        val g = Color.green(baseColor)
+        val b = Color.blue(baseColor)
 
-      laserGlowPaint.color = Color.argb((alphaNorm * 92f).toInt().coerceIn(0, 255), r, g, b)
-      laserGlowPaint.strokeWidth = glowWidth * (0.45f + 0.55f * alphaNorm)
-      canvas.drawLine(prev.pageX, prev.pageY, curr.pageX, curr.pageY, laserGlowPaint)
+        if (prev != null && !curr.isStrokeBreak) {
+          laserGlowPaint.color = Color.argb((marksAlpha * 100f).toInt().coerceIn(0, 255), r, g, b)
+          laserGlowPaint.strokeWidth = glowWidth
+          canvas.drawLine(prev.pageX, prev.pageY, curr.pageX, curr.pageY, laserGlowPaint)
 
-      laserCorePaint.color = Color.argb((alphaNorm * 245f).toInt().coerceIn(0, 255), r, g, b)
-      laserCorePaint.strokeWidth = coreWidth * (0.5f + 0.5f * alphaNorm)
-      canvas.drawLine(prev.pageX, prev.pageY, curr.pageX, curr.pageY, laserCorePaint)
+          laserCorePaint.color = Color.argb((marksAlpha * 246f).toInt().coerceIn(0, 255), r, g, b)
+          laserCorePaint.strokeWidth = coreWidth
+          canvas.drawLine(prev.pageX, prev.pageY, curr.pageX, curr.pageY, laserCorePaint)
+
+          laserCorePaint.color = Color.argb((marksAlpha * 208f).toInt().coerceIn(0, 255), 255, 255, 255)
+          laserCorePaint.strokeWidth = innerHighlightWidth
+          canvas.drawLine(prev.pageX, prev.pageY, curr.pageX, curr.pageY, laserCorePaint)
+        } else {
+          val isIsolatedPoint = (idx + 1 >= writablePoints.size) || writablePoints[idx + 1].isStrokeBreak
+          if (isIsolatedPoint) {
+            laserDotPaint.color = Color.argb((marksAlpha * 100f).toInt().coerceIn(0, 255), r, g, b)
+            canvas.drawCircle(curr.pageX, curr.pageY, glowWidth * 0.5f, laserDotPaint)
+
+            laserDotPaint.color = Color.argb((marksAlpha * 246f).toInt().coerceIn(0, 255), r, g, b)
+            canvas.drawCircle(curr.pageX, curr.pageY, coreWidth * 0.55f, laserDotPaint)
+          }
+        }
+        idx++
+      }
+
+      if (!laserOverlay.isActivelyWriting) {
+        val remainingMs = SharedLaserTimerEngine.remainingTimerMs(laserOverlay, now)
+        if (remainingMs <= SharedLaserTimerEngine.SIMULTANEOUS_FADE_OUT_MS) {
+          postInvalidateOnAnimation()
+        } else {
+          scheduleSharedLaserExpiryIfNeeded(now)
+        }
+      }
     }
 
-    val head = laserTrail.last()
-    val headAlpha = LaserTrailPruner.alphaForPoint(head, now, laserFadeDurationMs)
-    if (headAlpha > 0.02f) {
-      val baseColor = head.colorArgb.toInt()
-      val r = Color.red(baseColor)
-      val g = Color.green(baseColor)
-      val b = Color.blue(baseColor)
-      val haloRadius = (12f / baseScale).coerceIn(5f, 20f)
-      val dotRadius = (4.5f / baseScale).coerceIn(2.2f, 8f)
-
-      laserDotPaint.color = Color.argb((headAlpha * 110f).toInt().coerceIn(0, 255), r, g, b)
-      canvas.drawCircle(head.pageX, head.pageY, haloRadius, laserDotPaint)
-
-      laserDotPaint.color = Color.argb((headAlpha * 255f).toInt().coerceIn(0, 255), r, g, b)
-      canvas.drawCircle(head.pageX, head.pageY, dotRadius, laserDotPaint)
-
-      laserDotPaint.color = Color.argb((headAlpha * 240f).toInt().coerceIn(0, 255), 255, 255, 255)
-      canvas.drawCircle(head.pageX, head.pageY, dotRadius * 0.45f, laserDotPaint)
+    laserOverlay.pointerDot?.let { dot ->
+      drawPowerPointLaserDot(canvas, dot, baseScale)
     }
+  }
 
-    postInvalidateOnAnimation()
+  private fun drawPowerPointLaserDot(
+    canvas: Canvas,
+    dot: LaserDotState,
+    baseScale: Float,
+  ) {
+    val baseColor = dot.colorArgb.toInt()
+    val r = Color.red(baseColor)
+    val g = Color.green(baseColor)
+    val b = Color.blue(baseColor)
+
+    val outerHaloRadius = (15.5f / baseScale).coerceIn(6.2f, 25f)
+    val midGlowRadius = (9.2f / baseScale).coerceIn(4.0f, 15f)
+    val coreRadius = (5.2f / baseScale).coerceIn(2.5f, 9.2f)
+    val specularRadius = (coreRadius * 0.48f).coerceAtLeast(1.3f)
+
+    laserDotPaint.color = Color.argb(56, r, g, b)
+    canvas.drawCircle(dot.pageX, dot.pageY, outerHaloRadius, laserDotPaint)
+
+    laserDotPaint.color = Color.argb(134, r, g, b)
+    canvas.drawCircle(dot.pageX, dot.pageY, midGlowRadius, laserDotPaint)
+
+    laserDotPaint.color = Color.argb(255, r, g, b)
+    canvas.drawCircle(dot.pageX, dot.pageY, coreRadius, laserDotPaint)
+
+    laserDotPaint.color = Color.argb(245, 255, 255, 255)
+    canvas.drawCircle(dot.pageX, dot.pageY, specularRadius, laserDotPaint)
   }
   // endregion
 
@@ -2299,7 +2444,17 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     removeCallbacks(holdToShapeRunnable)
     isDrawingStroke = false
     isDrawingTape = false
-    isLaserActive = false
+    if (isLaserActive || laserOverlay.isActivelyWriting || laserOverlay.pointerDot != null) {
+      val now = System.currentTimeMillis()
+      isLaserActive = false
+      laserOverlay = if (laserOverlay.writablePoints.isNotEmpty()) {
+        SharedLaserTimerEngine.finishWritableStroke(laserOverlay, now)
+      } else {
+        SharedLaserTimerEngine.clearPointerDot(laserOverlay, now)
+      }
+      scheduleSharedLaserExpiryIfNeeded(now)
+      notifyLaserOverlayChanged()
+    }
     activePointerId = MotionEvent.INVALID_POINTER_ID
     activePoints.clear()
     snappedPreviewShape = null

@@ -216,6 +216,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   var scribbleToEraseEnabled: Boolean = true
   var circleToSelectEnabled: Boolean = true
   var holdToShapeEnabled: Boolean = true
+  var shapeRecognitionHoldMs: Long = ShapeRecognizer.DEFAULT_HOLD_THRESHOLD_MS
 
   // Callbacks to ViewModel
   var onPayloadMutated: ((before: PageContentPayload, after: PageContentPayload, label: String) -> Unit)? = null
@@ -241,13 +242,21 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   private val holdToShapeRunnable = Runnable {
     if (isDrawingStroke && snappedPreviewShape == null && activePoints.size >= 6) {
       val toolType = activeEditorToolAsStrokeTool()
-      if (activeTool == EditorTool.SHAPE || (holdToShapeEnabled && toolType == StrokeToolType.PEN)) {
+      val isDrawingToolEligible = toolType == StrokeToolType.PEN ||
+        toolType == StrokeToolType.PENCIL ||
+        toolType == StrokeToolType.HIGHLIGHTER
+      if (activeTool == EditorTool.SHAPE || (holdToShapeEnabled && isDrawingToolEligible)) {
+        val effectiveTool = if (activeTool == EditorTool.SHAPE) StrokeToolType.PEN else toolType
+        val effectiveAlpha = ShapeRecognizer.defaultAlphaForTool(effectiveTool)
+        val effectiveFill = if (activeTool == EditorTool.SHAPE && shapeFillEnabled) activeColorArgb else null
         val recognized = ShapeRecognizer.recognize(
           points = activePoints,
           strokeColorArgb = activeColorArgb,
-          fillColorArgb = if (shapeFillEnabled) activeColorArgb else null,
+          fillColorArgb = effectiveFill,
           strokeWidthPt = activeStrokeWidthPt,
           zIndex = LassoEngine.maxZIndex(pagePayload) + 1,
+          tool = effectiveTool,
+          alpha = effectiveAlpha,
         )
         if (recognized != null) {
           snappedPreviewShape = recognized
@@ -2097,13 +2106,17 @@ class GreatnotesCanvasView(context: Context) : View(context) {
         zIndex = LassoEngine.maxZIndex(pagePayload) + 1,
       )
     } else if (snappedPreviewShape == null) {
-      // Hold-to-snap timer reset if pointer moved significantly
+      // Hold-to-snap timer reset if pointer moved significantly (prevents false triggers during handwriting)
       if (hypot(px - lastHoldAnchorX, py - lastHoldAnchorY) > 6f) {
         lastHoldAnchorX = px
         lastHoldAnchorY = py
         removeCallbacks(holdToShapeRunnable)
         if (holdToShapeEnabled || activeTool == EditorTool.SHAPE) {
-          postDelayed(holdToShapeRunnable, 450L)
+          val delayMs = shapeRecognitionHoldMs.coerceIn(
+            ShapeRecognizer.MIN_HOLD_THRESHOLD_MS,
+            ShapeRecognizer.MAX_HOLD_THRESHOLD_MS,
+          )
+          postDelayed(holdToShapeRunnable, delayMs)
         }
       }
     }

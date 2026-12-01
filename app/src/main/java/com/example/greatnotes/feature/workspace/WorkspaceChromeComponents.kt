@@ -961,10 +961,12 @@ fun WorkspaceTabletTabsBar(
  * Greatnotes 2.0 Hold & Drop Repositionable & Collapsible Floating Tools Toolbar.
  *
  * - Press and hold anywhere on the floating toolbar to drag and drop it onto any of the
- *   6 predefined snap positions: Top, Bottom, Top Left, Top Right, Bottom Left, Bottom Right.
+ *   8 predefined snap positions: Top, Bottom, Top Left, Top Right, Center Left, Center Right,
+ *   Bottom Left, Bottom Right.
+ * - Automatically collapses when dragging starts and restores the prior expanded/collapsed
+ *   state once dropped or cancelled.
  * - While holding & dragging, all pointer events are consumed at [PointerEventPass.Initial]
  *   so toolbar buttons are never accidentally triggered during repositioning.
- * - The legacy toolbar position icon/menu has been completely removed with zero unused space.
  */
 @Composable
 fun RepositionableToolsToolbar(
@@ -1124,7 +1126,8 @@ fun RepositionableToolsToolbar(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
       ) {
         IconButton(
-          onClick = onToggleCollapsed,
+          onClick = { if (!isDragging) onToggleCollapsed() },
+          enabled = !isDragging,
           modifier = Modifier
             .minimumInteractiveComponentSize()
             .testTag("toolbar_expand_button"),
@@ -1137,7 +1140,8 @@ fun RepositionableToolsToolbar(
           )
         }
         IconButton(
-          onClick = onToggleCollapsed,
+          onClick = { if (!isDragging) onToggleCollapsed() },
+          enabled = !isDragging,
           modifier = Modifier.size(32.dp),
         ) {
           Icon(
@@ -1291,7 +1295,7 @@ fun RepositionableToolsToolbar(
 
 /**
  * Translucent snap-zone target guide overlay displayed while the user holds and drags the
- * floating toolbar, visually highlighting the nearest valid snap position among all 6 targets.
+ * floating toolbar, visually highlighting the nearest valid snap position among all 8 targets.
  */
 @Composable
 fun FloatingToolbarSnapZonesOverlay(
@@ -1323,6 +1327,8 @@ fun FloatingToolbarSnapZonesOverlay(
         ToolbarDockPosition.TOP_LEFT to Alignment.TopStart,
         ToolbarDockPosition.TOP to Alignment.TopCenter,
         ToolbarDockPosition.TOP_RIGHT to Alignment.TopEnd,
+        ToolbarDockPosition.CENTER_LEFT to Alignment.CenterStart,
+        ToolbarDockPosition.CENTER_RIGHT to Alignment.CenterEnd,
         ToolbarDockPosition.BOTTOM_LEFT to Alignment.BottomStart,
         ToolbarDockPosition.BOTTOM to Alignment.BottomCenter,
         ToolbarDockPosition.BOTTOM_RIGHT to Alignment.BottomEnd,

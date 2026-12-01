@@ -70,14 +70,15 @@ enum class CastLifecycleOutputState {
   DISCONNECTED,
   LIVE_ACTIVE,
   FROZEN_LOCK_SCREEN,
+  PRIVACY_SCREEN,
   SUSPENDED_CLEARED,
   DUPLICATE_SYSTEM_MIRROR,
 }
 
 /**
  * Pure-Kotlin lifecycle decision describing how Cast View should behave for any combination of
- * Cast View mode, Lock Screen setting, foreground/background state, editor visibility, rotation,
- * and connection state.
+ * Cast View mode, Lock Screen setting, Privacy Mode, foreground/background state, editor visibility,
+ * rotation, and connection state.
  */
 data class CastLifecycleDecision(
   val outputState: CastLifecycleOutputState,
@@ -87,6 +88,7 @@ data class CastLifecycleDecision(
   val showFrozenIndicatorOnRight: Boolean,
   val acceptLiveFrameUpdates: Boolean,
   val clearAndHidePresentationSurface: Boolean,
+  val isPrivacyModeActive: Boolean = false,
 )
 
 /**
@@ -186,6 +188,14 @@ object ExternalDisplayEngine {
    */
   fun isLockScreenAvailable(mode: ExternalDisplayMode): Boolean =
     mode == ExternalDisplayMode.DEFAULT || mode == ExternalDisplayMode.LOCKED
+
+  /**
+   * Privacy Mode is available in ALL three Cast View modes: Default, Locked, and Duplicate.
+   */
+  fun isPrivacyModeAvailable(mode: ExternalDisplayMode): Boolean =
+    mode == ExternalDisplayMode.DEFAULT ||
+      mode == ExternalDisplayMode.LOCKED ||
+      mode == ExternalDisplayMode.DUPLICATE
 
   /**
    * Returns true only when the selected mode supports Lock Screen AND the user has enabled Lock Screen.
@@ -356,6 +366,7 @@ object ExternalDisplayEngine {
     isActivityFinishing: Boolean = false,
     hasRenderedValidFrame: Boolean = true,
     freezingPhase: CastFreezingPhase = CastFreezingPhase.FROZEN_COMPLETED,
+    privacyModeEnabled: Boolean = false,
   ): CastLifecycleDecision {
     val available = isLockScreenAvailable(mode)
     val effective = isLockScreenEffective(mode, lockScreenEnabled)
@@ -369,6 +380,22 @@ object ExternalDisplayEngine {
         showFrozenIndicatorOnRight = false,
         acceptLiveFrameUpdates = false,
         clearAndHidePresentationSurface = true,
+        isPrivacyModeActive = false,
+      )
+    }
+
+    // Privacy Mode takes strict priority over ALL modes (Default, Locked, Duplicate) and over
+    // Lock Screen — never display frozen notebook frames or live notes while Privacy Mode is ON.
+    if (privacyModeEnabled && isPrivacyModeAvailable(mode)) {
+      return CastLifecycleDecision(
+        outputState = CastLifecycleOutputState.PRIVACY_SCREEN,
+        isLockScreenAvailable = available,
+        isLockScreenEffective = false,
+        showPresentationSurface = true,
+        showFrozenIndicatorOnRight = false,
+        acceptLiveFrameUpdates = false,
+        clearAndHidePresentationSurface = false,
+        isPrivacyModeActive = true,
       )
     }
 
@@ -381,6 +408,7 @@ object ExternalDisplayEngine {
         showFrozenIndicatorOnRight = false,
         acceptLiveFrameUpdates = false,
         clearAndHidePresentationSurface = true,
+        isPrivacyModeActive = false,
       )
     }
 

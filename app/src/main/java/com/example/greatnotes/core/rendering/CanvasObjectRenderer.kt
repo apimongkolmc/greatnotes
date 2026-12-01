@@ -63,7 +63,8 @@ object CanvasObjectRenderer {
     class StrokeItem(val stroke: InkStroke) :
       DrawableItem(stroke.zIndex, if (stroke.tool == StrokeToolType.HIGHLIGHTER) 0 else 1)
 
-    class ShapeItem(val shape: ShapeObject) : DrawableItem(shape.zIndex, 1)
+    class ShapeItem(val shape: ShapeObject) :
+      DrawableItem(shape.zIndex, if (shape.tool == StrokeToolType.HIGHLIGHTER) 0 else 1)
     class ImageItem(val image: ImageObject) : DrawableItem(image.zIndex, 1)
     class TextItem(val textBox: TextBoxObject) : DrawableItem(textBox.zIndex, 1)
     class LinkItem(val link: HyperlinkObject) : DrawableItem(link.zIndex, 2)
@@ -602,15 +603,52 @@ object CanvasObjectRenderer {
       drawShapeGeometry(canvas, shape, l, t, r, b, paint, isFill = true)
     }
 
-    paint.reset()
-    paint.isAntiAlias = true
-    paint.style = Paint.Style.STROKE
-    paint.strokeCap = Paint.Cap.ROUND
-    paint.strokeJoin = Paint.Join.ROUND
-    paint.color = shape.strokeColorArgb.toInt()
-    paint.alpha = strokeAlpha
-    paint.strokeWidth = shape.strokeWidthPt
-    drawShapeGeometry(canvas, shape, l, t, r, b, paint, isFill = false)
+    when (shape.tool) {
+      StrokeToolType.PENCIL -> {
+        // Textured graphite pencil look: wide soft graphite body + crisper slightly offset core
+        paint.reset()
+        paint.isAntiAlias = true
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.color = shape.strokeColorArgb.toInt()
+        paint.strokeWidth = shape.strokeWidthPt * 1.18f
+        paint.alpha = (strokeAlpha * 0.42f).toInt().coerceIn(32, 175)
+        drawShapeGeometry(canvas, shape, l, t, r, b, paint, isFill = false)
+
+        canvas.save()
+        canvas.translate(0.32f, -0.32f)
+        paint.strokeWidth = (shape.strokeWidthPt * 0.64f).coerceAtLeast(0.65f)
+        paint.alpha = (strokeAlpha * 0.72f).toInt().coerceIn(60, 230)
+        drawShapeGeometry(canvas, shape, l, t, r, b, paint, isFill = false)
+        canvas.restore()
+      }
+
+      StrokeToolType.HIGHLIGHTER -> {
+        // Translucent highlighter look with broad square stroke caps
+        paint.reset()
+        paint.isAntiAlias = true
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.SQUARE
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.color = shape.strokeColorArgb.toInt()
+        paint.alpha = strokeAlpha.coerceAtMost(130)
+        paint.strokeWidth = shape.strokeWidthPt
+        drawShapeGeometry(canvas, shape, l, t, r, b, paint, isFill = false)
+      }
+
+      StrokeToolType.PEN -> {
+        paint.reset()
+        paint.isAntiAlias = true
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.color = shape.strokeColorArgb.toInt()
+        paint.alpha = strokeAlpha
+        paint.strokeWidth = shape.strokeWidthPt
+        drawShapeGeometry(canvas, shape, l, t, r, b, paint, isFill = false)
+      }
+    }
     canvas.restore()
   }
 

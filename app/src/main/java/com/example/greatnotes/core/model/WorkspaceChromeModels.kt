@@ -4,19 +4,25 @@ import kotlin.math.hypot
 
 /**
  * Preferred floating dock placement for the Tools Toolbar, persisted in DataStore.
- * Greatnotes 2.0 Hold & Drop supports 6 predefined snap positions:
- * - [TOP], [BOTTOM], [TOP_LEFT], [TOP_RIGHT], [BOTTOM_LEFT], [BOTTOM_RIGHT]
+ * Greatnotes 2.0 Hold & Drop supports 8 predefined snap positions:
+ * - [TOP], [BOTTOM], [TOP_LEFT], [TOP_RIGHT], [CENTER_LEFT], [CENTER_RIGHT],
+ *   [BOTTOM_LEFT], [BOTTOM_RIGHT]
  */
 enum class ToolbarDockPosition(val displayName: String) {
   TOP("Top"),
   BOTTOM("Bottom"),
   TOP_LEFT("Top Left"),
   TOP_RIGHT("Top Right"),
+  CENTER_LEFT("Center Left"),
+  CENTER_RIGHT("Center Right"),
   BOTTOM_LEFT("Bottom Left"),
   BOTTOM_RIGHT("Bottom Right");
 
   val isCorner: Boolean
     get() = this == TOP_LEFT || this == TOP_RIGHT || this == BOTTOM_LEFT || this == BOTTOM_RIGHT
+
+  val isCenterEdge: Boolean
+    get() = this == CENTER_LEFT || this == CENTER_RIGHT
 
   val isTopRow: Boolean
     get() = this == TOP || this == TOP_LEFT || this == TOP_RIGHT
@@ -25,10 +31,10 @@ enum class ToolbarDockPosition(val displayName: String) {
     get() = this == BOTTOM || this == BOTTOM_LEFT || this == BOTTOM_RIGHT
 
   val isLeftColumn: Boolean
-    get() = this == TOP_LEFT || this == BOTTOM_LEFT
+    get() = this == TOP_LEFT || this == CENTER_LEFT || this == BOTTOM_LEFT
 
   val isRightColumn: Boolean
-    get() = this == TOP_RIGHT || this == BOTTOM_RIGHT
+    get() = this == TOP_RIGHT || this == CENTER_RIGHT || this == BOTTOM_RIGHT
 
   companion object {
     /**
@@ -39,11 +45,37 @@ enum class ToolbarDockPosition(val displayName: String) {
       "BOTTOM" -> BOTTOM
       "TOP_LEFT", "LEFT_CORNER" -> TOP_LEFT
       "TOP_RIGHT", "RIGHT_CORNER" -> TOP_RIGHT
+      "CENTER_LEFT" -> CENTER_LEFT
+      "CENTER_RIGHT" -> CENTER_RIGHT
       "BOTTOM_LEFT" -> BOTTOM_LEFT
       "BOTTOM_RIGHT" -> BOTTOM_RIGHT
       else -> TOP
     }
   }
+}
+
+/**
+ * Tracks auto-collapse during Hold & Drop repositioning so the toolbar automatically collapses
+ * when dragging starts and restores the exact prior expanded/collapsed state once dragging ends.
+ */
+data class FloatingToolbarRepositionSession(
+  val isDragging: Boolean = false,
+  val collapsedBeforeDrag: Boolean = false,
+) {
+  fun effectiveCollapsed(persistedCollapsed: Boolean): Boolean =
+    if (isDragging) true else persistedCollapsed
+
+  fun beginDrag(currentPersistedCollapsed: Boolean): FloatingToolbarRepositionSession =
+    FloatingToolbarRepositionSession(
+      isDragging = true,
+      collapsedBeforeDrag = currentPersistedCollapsed,
+    )
+
+  fun finishDrag(): Pair<FloatingToolbarRepositionSession, Boolean> =
+    FloatingToolbarRepositionSession(
+      isDragging = false,
+      collapsedBeforeDrag = collapsedBeforeDrag,
+    ) to collapsedBeforeDrag
 }
 
 /**
@@ -78,7 +110,7 @@ data class FloatingToolbarSnapBounds(
 }
 
 /**
- * Resolved anchor center for one of the 6 predefined floating toolbar snap positions.
+ * Resolved anchor center for one of the 8 predefined floating toolbar snap positions.
  */
 data class FloatingToolbarSnapPoint(
   val position: ToolbarDockPosition,
@@ -88,18 +120,19 @@ data class FloatingToolbarSnapPoint(
 
 /**
  * Pure-Kotlin Hold & Drop snap resolver for the floating toolbar.
- * Guarantees deterministic nearest-position snapping across all 6 valid positions and
+ * Guarantees deterministic nearest-position snapping across all 8 valid positions and
  * adapts automatically to screen size, orientation, multi-window bounds, and safe insets.
  */
 object FloatingToolbarSnapEngine {
   /**
-   * Computes target anchor centers for all 6 valid snap positions inside [bounds].
+   * Computes target anchor centers for all 8 valid snap positions inside [bounds].
    */
   fun computeSnapPoints(bounds: FloatingToolbarSnapBounds): List<FloatingToolbarSnapPoint> {
     val leftX = bounds.safeLeftPx + bounds.safeWidthPx * 0.14f
     val centerX = bounds.safeLeftPx + bounds.safeWidthPx * 0.50f
     val rightX = bounds.safeLeftPx + bounds.safeWidthPx * 0.86f
     val topY = bounds.safeTopPx + bounds.safeHeightPx * 0.14f
+    val centerY = bounds.safeTopPx + bounds.safeHeightPx * 0.50f
     val bottomY = bounds.safeTopPx + bounds.safeHeightPx * 0.86f
 
     return listOf(
@@ -107,6 +140,8 @@ object FloatingToolbarSnapEngine {
       FloatingToolbarSnapPoint(ToolbarDockPosition.BOTTOM, centerX, bottomY),
       FloatingToolbarSnapPoint(ToolbarDockPosition.TOP_LEFT, leftX, topY),
       FloatingToolbarSnapPoint(ToolbarDockPosition.TOP_RIGHT, rightX, topY),
+      FloatingToolbarSnapPoint(ToolbarDockPosition.CENTER_LEFT, leftX, centerY),
+      FloatingToolbarSnapPoint(ToolbarDockPosition.CENTER_RIGHT, rightX, centerY),
       FloatingToolbarSnapPoint(ToolbarDockPosition.BOTTOM_LEFT, leftX, bottomY),
       FloatingToolbarSnapPoint(ToolbarDockPosition.BOTTOM_RIGHT, rightX, bottomY),
     )
@@ -130,14 +165,16 @@ object FloatingToolbarSnapEngine {
   }
 
   /**
-   * Determines whether corner positions should lay out vertically to stay compact and
-   * visually distinct on narrow screens (phones/split-screen), while wide tablets keep a sleek
-   * horizontal corner pill.
+   * Determines whether the toolbar should lay out vertically:
+   * - Center-left and Center-right edges ALWAYS lay out vertically to hug the screen edge without
+   *   obstructing the center of the notebook canvas.
+   * - Corner positions lay out vertically on narrow screens (phones/split-screen) and horizontally
+   *   on wide tablets/desktops.
    */
   fun shouldUseVerticalLayout(
     position: ToolbarDockPosition,
     availableWidthDp: Float,
-  ): Boolean = position.isCorner && availableWidthDp < 640f
+  ): Boolean = position.isCenterEdge || (position.isCorner && availableWidthDp < 640f)
 
   /**
    * Clamps a live drag translation offset so the toolbar remains visible within safe container bounds.
@@ -219,6 +256,44 @@ enum class ExternalDisplayMode(val displayName: String, val subtitle: String) {
       "DUPLICATE", "ENTIRE_SCREEN" -> DUPLICATE
       else -> DEFAULT
     }
+  }
+}
+
+/**
+ * Predefined background color presets for the Cast View Privacy Screen.
+ * Strictly limited to curated high-contrast presets (no custom HEX/RGB color picker).
+ */
+enum class PrivacyScreenBackgroundPreset(
+  val displayName: String,
+  val backgroundColorArgb: Long,
+  val isLightBackground: Boolean,
+) {
+  WHITE("White", 0xFFFFFFFFL, isLightBackground = true),
+  BLACK("Black", 0xFF0E1117L, isLightBackground = false),
+  BLUE("Blue", 0xFF1D4ED8L, isLightBackground = false),
+  LIGHT_BLUE("Light Blue", 0xFFBAE6FDL, isLightBackground = true),
+  GRAY("Gray", 0xFF4B5563L, isLightBackground = false),
+  PURPLE("Purple", 0xFF6D28D9L, isLightBackground = false);
+
+  /** High-contrast primary foreground color for Privacy Screen title & shield icon. */
+  val foregroundColorArgb: Long
+    get() = if (isLightBackground) 0xFF0F172AL else 0xFFF8FAFCL
+
+  /** High-contrast secondary foreground color for Privacy Screen subtitle & status caption. */
+  val secondaryForegroundColorArgb: Long
+    get() = if (isLightBackground) 0xFF334155L else 0xFFE2E8F0L
+
+  /** Subtle translucent emblem container fill adapted for light vs dark background. */
+  val badgeSurfaceColorArgb: Long
+    get() = if (isLightBackground) 0x140F172AL else 0x24FFFFFFL
+
+  /** Crisp emblem container stroke adapted for light vs dark background. */
+  val badgeBorderColorArgb: Long
+    get() = if (isLightBackground) 0x330F172AL else 0x45FFFFFFL
+
+  companion object {
+    fun fromStoredName(raw: String?): PrivacyScreenBackgroundPreset =
+      entries.firstOrNull { it.name == raw } ?: BLACK
   }
 }
 

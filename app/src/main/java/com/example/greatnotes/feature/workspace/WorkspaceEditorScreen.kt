@@ -92,6 +92,7 @@ import com.example.greatnotes.core.handwriting.HandwritingRecognitionResult
 import com.example.greatnotes.core.model.ContextualBottomBarMode
 import com.example.greatnotes.core.model.DocumentType
 import com.example.greatnotes.core.model.EdgeDragDirection
+import com.example.greatnotes.core.model.FloatingToolbarRepositionSession
 import com.example.greatnotes.core.model.FloatingToolbarSnapBounds
 import com.example.greatnotes.core.model.FloatingToolbarSnapEngine
 import com.example.greatnotes.core.model.HyperlinkObject
@@ -1010,6 +1011,7 @@ fun WorkspaceEditorScreen(
                 canvasView.scribbleToEraseEnabled = settings.scribbleToEraseEnabled
                 canvasView.circleToSelectEnabled = settings.circleToSelectEnabled
                 canvasView.holdToShapeEnabled = settings.holdToShapeEnabled
+                canvasView.shapeRecognitionHoldMs = settings.shapeRecognitionHoldMs
 
                 canvasView.onPayloadMutated = { before, after, label ->
                   viewModel.onPayloadMutated(before, after, label)
@@ -1143,18 +1145,21 @@ fun WorkspaceEditorScreen(
             )
           }
 
-          // Greatnotes 2.0 Hold & Drop Floating Tools Toolbar (6 Predefined Snap Positions)
+          // Greatnotes 2.0 Hold & Drop Floating Tools Toolbar (8 Predefined Snap Positions)
           if (!isTextDoc) {
             val density = LocalDensity.current
             val haptics = LocalHapticFeedback.current
             val contextualVisible = uiState.contextualBarMode != ContextualBottomBarMode.HIDDEN
 
-            var isDraggingToolbar by remember { mutableStateOf(false) }
+            var repositionSession by remember { mutableStateOf(FloatingToolbarRepositionSession()) }
+            val isDraggingToolbar = repositionSession.isDragging
+            val effectiveToolbarCollapsed = repositionSession.effectiveCollapsed(settings.toolbarCollapsed)
             var dragOffsetX by remember { mutableFloatStateOf(0f) }
             var dragOffsetY by remember { mutableFloatStateOf(0f) }
             var restingToolbarLeftPx by remember { mutableFloatStateOf(0f) }
             var restingToolbarTopPx by remember { mutableFloatStateOf(0f) }
             var restingToolbarSize by remember { mutableStateOf(IntSize.Zero) }
+            var activeDragToolbarSize by remember { mutableStateOf(IntSize.Zero) }
             var dragStartLeftPx by remember { mutableFloatStateOf(0f) }
             var dragStartTopPx by remember { mutableFloatStateOf(0f) }
             var candidateSnapPosition by remember { mutableStateOf<ToolbarDockPosition?>(null) }
@@ -1173,7 +1178,7 @@ fun WorkspaceEditorScreen(
               }
             }
 
-            // Show translucent snap-zone targets across the canvas while dragging
+            // Show translucent snap-zone targets across the canvas while dragging (all 8 valid positions)
             FloatingToolbarSnapZonesOverlay(
               visible = isDraggingToolbar,
               highlightedTarget = candidateSnapPosition ?: settings.toolbarDockPosition,
@@ -1186,6 +1191,8 @@ fun WorkspaceEditorScreen(
               ToolbarDockPosition.BOTTOM -> Alignment.BottomCenter
               ToolbarDockPosition.TOP_LEFT -> Alignment.TopStart
               ToolbarDockPosition.TOP_RIGHT -> Alignment.TopEnd
+              ToolbarDockPosition.CENTER_LEFT -> Alignment.CenterStart
+              ToolbarDockPosition.CENTER_RIGHT -> Alignment.CenterEnd
               ToolbarDockPosition.BOTTOM_LEFT -> Alignment.BottomStart
               ToolbarDockPosition.BOTTOM_RIGHT -> Alignment.BottomEnd
             }
@@ -1197,6 +1204,12 @@ fun WorkspaceEditorScreen(
                 .padding(bottom = bottomDockSpacing, start = 10.dp, end = 10.dp)
               ToolbarDockPosition.TOP_LEFT -> Modifier.padding(top = 10.dp, start = 10.dp, end = 10.dp, bottom = 76.dp)
               ToolbarDockPosition.TOP_RIGHT -> Modifier.padding(top = 10.dp, start = 10.dp, end = 10.dp, bottom = 76.dp)
+              ToolbarDockPosition.CENTER_LEFT -> Modifier
+                .navigationBarsPadding()
+                .padding(start = 10.dp, top = 16.dp, bottom = bottomDockSpacing, end = 10.dp)
+              ToolbarDockPosition.CENTER_RIGHT -> Modifier
+                .navigationBarsPadding()
+                .padding(end = 10.dp, top = 16.dp, bottom = bottomDockSpacing, start = 10.dp)
               ToolbarDockPosition.BOTTOM_LEFT -> Modifier
                 .navigationBarsPadding()
                 .padding(bottom = bottomDockSpacing, start = 10.dp, end = 10.dp, top = 12.dp)
@@ -1209,7 +1222,7 @@ fun WorkspaceEditorScreen(
               activeSection = uiState.activeToolbarSection,
               activeTool = uiState.activeTool,
               dockPosition = settings.toolbarDockPosition,
-              isCollapsed = settings.toolbarCollapsed,
+              isCollapsed = effectiveToolbarCollapsed,
               isReadOnly = uiState.isReadOnly,
               penColorArgb = uiState.penColorArgb,
               pencilColorArgb = uiState.pencilColorArgb,
@@ -1227,11 +1240,13 @@ fun WorkspaceEditorScreen(
                 dragOffsetX = 0f
                 dragOffsetY = 0f
                 candidateSnapPosition = settings.toolbarDockPosition
-                isDraggingToolbar = true
+                // Automatically collapse toolbar during repositioning; previous state restores on drop/cancel
+                repositionSession = repositionSession.beginDrag(settings.toolbarCollapsed)
               },
               onDragDelta = { dx, dy ->
-                val toolbarW = restingToolbarSize.width.toFloat().coerceAtLeast(48f)
-                val toolbarH = restingToolbarSize.height.toFloat().coerceAtLeast(48f)
+                val measuredSize = if (activeDragToolbarSize.width > 0) activeDragToolbarSize else restingToolbarSize
+                val toolbarW = measuredSize.width.toFloat().coerceAtLeast(48f)
+                val toolbarH = measuredSize.height.toFloat().coerceAtLeast(48f)
                 val (clampedX, clampedY) = FloatingToolbarSnapEngine.clampDragOffset(
                   baseLeftPx = dragStartLeftPx,
                   baseTopPx = dragStartTopPx,
@@ -1257,7 +1272,7 @@ fun WorkspaceEditorScreen(
               },
               onDragEnded = {
                 val targetPosition = candidateSnapPosition ?: settings.toolbarDockPosition
-                isDraggingToolbar = false
+                repositionSession = repositionSession.finishDrag().first
                 dragOffsetX = 0f
                 dragOffsetY = 0f
                 candidateSnapPosition = null
@@ -1266,7 +1281,7 @@ fun WorkspaceEditorScreen(
                 }
               },
               onDragCancelled = {
-                isDraggingToolbar = false
+                repositionSession = repositionSession.finishDrag().first
                 dragOffsetX = 0f
                 dragOffsetY = 0f
                 candidateSnapPosition = null
@@ -1333,6 +1348,8 @@ fun WorkspaceEditorScreen(
                     restingToolbarLeftPx = pos.x
                     restingToolbarTopPx = pos.y
                     restingToolbarSize = coords.size
+                  } else {
+                    activeDragToolbarSize = coords.size
                   }
                 }
                 .graphicsLayer {
@@ -1747,6 +1764,8 @@ fun WorkspaceEditorScreen(
       selectedMode = settings.externalDisplayMode,
       lockScreenEnabled = settings.castViewLockScreenEnabled,
       horizontalCastingEnabled = settings.horizontalCastingEnabled,
+      privacyModeEnabled = settings.castPrivacyModeEnabled,
+      privacyBackgroundPreset = settings.castPrivacyBackgroundPreset,
       onSelectMode = { mode ->
         scope.launch { settingsRepository.setExternalDisplayMode(mode) }
         externalDisplayManager.updateMode(mode)
@@ -1758,6 +1777,14 @@ fun WorkspaceEditorScreen(
       onToggleHorizontalCasting = { enabled ->
         scope.launch { settingsRepository.setHorizontalCastingEnabled(enabled) }
         externalDisplayManager.updateHorizontalCastingEnabled(enabled)
+      },
+      onTogglePrivacyMode = { enabled ->
+        scope.launch { settingsRepository.setCastPrivacyModeEnabled(enabled) }
+        externalDisplayManager.updatePrivacyModeEnabled(enabled)
+      },
+      onApplyPrivacyBackgroundPreset = { preset ->
+        scope.launch { settingsRepository.setCastPrivacyBackgroundPreset(preset) }
+        externalDisplayManager.updatePrivacyBackgroundPreset(preset)
       },
       onSelectDestination = { displayId ->
         externalDisplayManager.selectDestination(displayId)

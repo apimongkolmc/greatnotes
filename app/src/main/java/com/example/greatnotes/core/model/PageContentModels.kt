@@ -66,6 +66,7 @@ data class InkStroke(
   val isLocked: Boolean = false,
   val points: List<StrokePoint> = emptyList(),
   val recognizedText: String? = null,
+  val isShapeSegment: Boolean = false,
 )
 
 @JsonClass(generateAdapter = true)
@@ -84,6 +85,7 @@ data class ShapeObject(
   val rotationDeg: Float = 0f,
   val zIndex: Int = 0,
   val isLocked: Boolean = false,
+  val tool: StrokeToolType = StrokeToolType.PEN,
 )
 
 @JsonClass(generateAdapter = true)

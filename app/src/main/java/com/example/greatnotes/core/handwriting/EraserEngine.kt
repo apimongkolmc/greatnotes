@@ -53,15 +53,54 @@ object EraserEngine {
         StrokeGeometry.rectsIntersect(bounds, eraserRect) &&
         strokeIntersectsCircle(stroke, ex, ey, radius + stroke.baseWidthPt * 0.5f)
       if (hit) {
-        changed = true
+        if (stroke.isShapeSegment) {
+          // Option B Partial Shape Erasing: even in default Stroke Eraser mode, shape segments
+          // erase only the touched portion and preserve remaining visible portions.
+          val threshold = radius + stroke.baseWidthPt * 0.4f
+          val segments = splitStrokeOutsideCircle(stroke.points, ex, ey, threshold)
+          if (segments.size == 1 && segments.first().size == stroke.points.size) {
+            remaining.add(stroke)
+          } else {
+            changed = true
+            segments.forEachIndexed { idx, pts ->
+              if (pts.isNotEmpty()) {
+                remaining.add(
+                  stroke.copy(
+                    id = if (idx == 0) stroke.id else UUID.randomUUID().toString(),
+                    points = pts,
+                  ),
+                )
+              }
+            }
+          }
+        } else {
+          changed = true
+        }
       } else {
         remaining.add(stroke)
       }
     }
 
+    // Bug #2 Option B: Shapes are partially erasable just like handwriting & ink
+    val shapeErase = partiallyEraseTouchedShapes(
+      shapes = payload.shapes,
+      ex = ex,
+      ey = ey,
+      radius = radius,
+      eraserRect = eraserRect,
+    )
+    if (shapeErase.changed) {
+      changed = true
+      remaining.addAll(shapeErase.addedStrokeSegments)
+    }
+
     return if (changed) {
       EraseResult(
-        payload = payload.copy(strokes = remaining, updatedAtMs = System.currentTimeMillis()),
+        payload = payload.copy(
+          strokes = remaining,
+          shapes = shapeErase.remainingShapes,
+          updatedAtMs = System.currentTimeMillis(),
+        ),
         changed = true,
       )
     } else {
@@ -70,8 +109,8 @@ object EraserEngine {
   }
 
   /**
-   * Splits intersected strokes cleanly at points inside the eraser radius into
-   * independent sub-strokes while leaving all unaffected strokes untouched.
+   * Splits intersected strokes and shapes cleanly at points inside the eraser radius into
+   * independent visible sub-strokes while leaving all unaffected strokes and shapes untouched.
    */
   private fun erasePartialStrokes(
     payload: PageContentPayload,
@@ -113,14 +152,103 @@ object EraserEngine {
       }
     }
 
+    // Option B Partial Shape Erasing: erase only the portion touched by the Eraser
+    val shapeErase = partiallyEraseTouchedShapes(
+      shapes = payload.shapes,
+      ex = ex,
+      ey = ey,
+      radius = radius,
+      eraserRect = eraserRect,
+    )
+    if (shapeErase.changed) {
+      changed = true
+      outputStrokes.addAll(shapeErase.addedStrokeSegments)
+    }
+
     return if (changed) {
       EraseResult(
-        payload = payload.copy(strokes = outputStrokes, updatedAtMs = System.currentTimeMillis()),
+        payload = payload.copy(
+          strokes = outputStrokes,
+          shapes = shapeErase.remainingShapes,
+          updatedAtMs = System.currentTimeMillis(),
+        ),
         changed = true,
       )
     } else {
       EraseResult(payload, false)
     }
+  }
+
+  private data class PartialShapeEraseResult(
+    val remainingShapes: List<ShapeObject>,
+    val addedStrokeSegments: List<InkStroke>,
+    val changed: Boolean,
+  )
+
+  private fun partiallyEraseTouchedShapes(
+    shapes: List<ShapeObject>,
+    ex: Float,
+    ey: Float,
+    radius: Float,
+    eraserRect: CanvasRect,
+  ): PartialShapeEraseResult {
+    if (shapes.isEmpty()) {
+      return PartialShapeEraseResult(shapes, emptyList(), changed = false)
+    }
+
+    val remainingShapes = ArrayList<ShapeObject>(shapes.size)
+    val addedSegments = ArrayList<InkStroke>()
+    var changed = false
+
+    for (shape in shapes) {
+      if (shape.isLocked) {
+        remainingShapes.add(shape)
+        continue
+      }
+      val bounds = StrokeGeometry.shapeBounds(shape)
+      if (!StrokeGeometry.rectsIntersect(bounds, eraserRect)) {
+        remainingShapes.add(shape)
+        continue
+      }
+
+      val sampledOutlines = ShapeGeometrySampler.sampleShapeToStrokes(shape)
+      val threshold = radius + shape.strokeWidthPt * 0.45f
+      var shapeTouched = false
+      val keptSegmentsForShape = ArrayList<InkStroke>()
+
+      for (outline in sampledOutlines) {
+        val segments = splitStrokeOutsideCircle(outline.points, ex, ey, threshold)
+        if (segments.size == 1 && segments.first().size == outline.points.size) {
+          keptSegmentsForShape.add(outline)
+        } else {
+          shapeTouched = true
+          segments.forEach { pts ->
+            if (pts.isNotEmpty()) {
+              keptSegmentsForShape.add(
+                outline.copy(
+                  id = UUID.randomUUID().toString(),
+                  points = pts,
+                  isShapeSegment = true,
+                ),
+              )
+            }
+          }
+        }
+      }
+
+      if (shapeTouched) {
+        changed = true
+        addedSegments.addAll(keptSegmentsForShape)
+      } else {
+        remainingShapes.add(shape)
+      }
+    }
+
+    return PartialShapeEraseResult(
+      remainingShapes = if (changed) remainingShapes else shapes,
+      addedStrokeSegments = addedSegments,
+      changed = changed,
+    )
   }
 
   private fun eraseObjects(

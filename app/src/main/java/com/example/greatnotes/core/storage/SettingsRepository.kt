@@ -16,6 +16,7 @@ import com.example.greatnotes.core.model.PageOrientation
 import com.example.greatnotes.core.model.PalmRejectionSensitivity
 import com.example.greatnotes.core.model.PaperSize
 import com.example.greatnotes.core.model.PaperTemplateType
+import com.example.greatnotes.core.model.PrivacyScreenBackgroundPreset
 import com.example.greatnotes.core.model.SortOption
 import com.example.greatnotes.core.model.ToolbarDockPosition
 import com.example.ui.theme.AppThemeMode
@@ -41,6 +42,7 @@ data class GreatnotesSettings(
   val scribbleToEraseEnabled: Boolean = true,
   val circleToSelectEnabled: Boolean = true,
   val holdToShapeEnabled: Boolean = true,
+  val shapeRecognitionHoldMs: Long = 500L,
   val straightLineHighlighter: Boolean = false,
   val defaultPaperTemplateId: String = PaperTemplateType.RULED.id,
   val defaultPaperColorArgb: Long = GreatnotesPaperColors.WARM_IVORY,
@@ -56,6 +58,8 @@ data class GreatnotesSettings(
   val externalDisplayMode: ExternalDisplayMode = ExternalDisplayMode.DEFAULT,
   val castViewLockScreenEnabled: Boolean = false,
   val horizontalCastingEnabled: Boolean = false,
+  val castPrivacyModeEnabled: Boolean = false,
+  val castPrivacyBackgroundPreset: PrivacyScreenBackgroundPreset = PrivacyScreenBackgroundPreset.BLACK,
 )
 
 class SettingsRepository(private val dataStore: DataStore<Preferences>) {
@@ -75,6 +79,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     val SCRIBBLE_TO_ERASE = booleanPreferencesKey("scribble_to_erase")
     val CIRCLE_TO_SELECT = booleanPreferencesKey("circle_to_select")
     val HOLD_TO_SHAPE = booleanPreferencesKey("hold_to_shape")
+    val SHAPE_RECOGNITION_HOLD_MS = longPreferencesKey("shape_recognition_hold_ms")
     val STRAIGHT_LINE_HIGHLIGHTER = booleanPreferencesKey("straight_line_highlighter")
     val DEFAULT_TEMPLATE = stringPreferencesKey("default_template_id")
     val DEFAULT_PAPER_COLOR = longPreferencesKey("default_paper_color")
@@ -90,6 +95,8 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     val EXTERNAL_DISPLAY_MODE = stringPreferencesKey("external_display_mode")
     val CAST_VIEW_LOCK_SCREEN = booleanPreferencesKey("cast_view_lock_screen_enabled")
     val HORIZONTAL_CASTING = booleanPreferencesKey("horizontal_casting_enabled")
+    val CAST_PRIVACY_MODE = booleanPreferencesKey("cast_privacy_mode_enabled")
+    val CAST_PRIVACY_BACKGROUND_PRESET = stringPreferencesKey("cast_privacy_background_preset")
   }
 
   val settings: Flow<GreatnotesSettings> = dataStore.data.map { prefs ->
@@ -114,6 +121,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
       scribbleToEraseEnabled = prefs[Keys.SCRIBBLE_TO_ERASE] ?: true,
       circleToSelectEnabled = prefs[Keys.CIRCLE_TO_SELECT] ?: true,
       holdToShapeEnabled = prefs[Keys.HOLD_TO_SHAPE] ?: true,
+      shapeRecognitionHoldMs = (prefs[Keys.SHAPE_RECOGNITION_HOLD_MS] ?: 500L).coerceIn(300L, 1000L),
       straightLineHighlighter = prefs[Keys.STRAIGHT_LINE_HIGHLIGHTER] ?: false,
       defaultPaperTemplateId = prefs[Keys.DEFAULT_TEMPLATE] ?: PaperTemplateType.RULED.id,
       defaultPaperColorArgb = prefs[Keys.DEFAULT_PAPER_COLOR] ?: GreatnotesPaperColors.WARM_IVORY,
@@ -135,6 +143,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
       externalDisplayMode = ExternalDisplayMode.fromStoredName(prefs[Keys.EXTERNAL_DISPLAY_MODE]),
       castViewLockScreenEnabled = prefs[Keys.CAST_VIEW_LOCK_SCREEN] ?: false,
       horizontalCastingEnabled = prefs[Keys.HORIZONTAL_CASTING] ?: false,
+      castPrivacyModeEnabled = prefs[Keys.CAST_PRIVACY_MODE] ?: false,
+      castPrivacyBackgroundPreset = PrivacyScreenBackgroundPreset.fromStoredName(
+        prefs[Keys.CAST_PRIVACY_BACKGROUND_PRESET],
+      ),
     )
   }
 
@@ -180,6 +192,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
   suspend fun setHoldToShape(enabled: Boolean) {
     dataStore.edit { it[Keys.HOLD_TO_SHAPE] = enabled }
+  }
+
+  suspend fun setShapeRecognitionHoldMs(holdMs: Long) {
+    dataStore.edit { it[Keys.SHAPE_RECOGNITION_HOLD_MS] = holdMs.coerceIn(300L, 1000L) }
   }
 
   suspend fun setStraightLineHighlighter(enabled: Boolean) {
@@ -236,5 +252,13 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
   suspend fun setHorizontalCastingEnabled(enabled: Boolean) {
     dataStore.edit { it[Keys.HORIZONTAL_CASTING] = enabled }
+  }
+
+  suspend fun setCastPrivacyModeEnabled(enabled: Boolean) {
+    dataStore.edit { it[Keys.CAST_PRIVACY_MODE] = enabled }
+  }
+
+  suspend fun setCastPrivacyBackgroundPreset(preset: PrivacyScreenBackgroundPreset) {
+    dataStore.edit { it[Keys.CAST_PRIVACY_BACKGROUND_PRESET] = preset.name }
   }
 }

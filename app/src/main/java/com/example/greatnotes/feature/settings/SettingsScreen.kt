@@ -71,6 +71,7 @@ import com.example.greatnotes.core.model.PaperTemplateType
 import com.example.greatnotes.core.model.ToolbarDockPosition
 import com.example.greatnotes.core.storage.GreatnotesSettings
 import com.example.greatnotes.core.storage.SettingsRepository
+import com.example.greatnotes.feature.workspace.PrivacyScreenBackgroundPresetSelector
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.MaterialDesignStyle
 import java.text.SimpleDateFormat
@@ -283,12 +284,28 @@ fun SettingsScreen(
         )
 
         SettingsSwitchRow(
-          title = "Hold-to-Correct Shapes",
-          subtitle = "Pause briefly at the end of a pen stroke to snap it into a clean geometric shape.",
+          title = "Hold-to-Correct Shapes (Pen, Pencil & Highlighter)",
+          subtitle = "Draw a shape with Pen, Pencil, or Highlighter and hold at the end to snap it into a clean geometric shape while keeping each tool's appearance.",
           checked = settings.holdToShapeEnabled,
           onCheckedChange = { scope.launch { settingsRepository.setHoldToShape(it) } },
           testTag = "hold_to_shape_switch",
         )
+
+        if (settings.holdToShapeEnabled) {
+          Text(
+            text = "Shape Recognition Hold Delay: ${settings.shapeRecognitionHoldMs} ms",
+            style = MaterialTheme.typography.labelLarge,
+          )
+          Slider(
+            value = settings.shapeRecognitionHoldMs.toFloat(),
+            onValueChange = { ms ->
+              scope.launch { settingsRepository.setShapeRecognitionHoldMs(ms.toLong()) }
+            },
+            valueRange = 300f..1000f,
+            steps = 13,
+            modifier = Modifier.testTag("settings_shape_hold_delay_slider"),
+          )
+        }
 
         SettingsSwitchRow(
           title = "Straight-Line Highlighter",
@@ -326,7 +343,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(4.dp))
         Text("Floating Toolbar Snap Position", style = MaterialTheme.typography.labelLarge)
         Text(
-          text = "Press and hold the floating toolbar in the editor to drag and drop it onto any of these 6 snap positions.",
+          text = "Press and hold the floating toolbar in the editor to drag and drop it onto any of these 8 snap positions. The toolbar auto-collapses during dragging and restores its state afterward.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -421,6 +438,22 @@ fun SettingsScreen(
             )
           }
         }
+
+        Spacer(modifier = Modifier.height(4.dp))
+        SettingsSwitchRow(
+          title = "Privacy Mode",
+          subtitle = "Show a dedicated Privacy Screen on the shared display across Default, Locked, and Duplicate modes while keeping Greatnotes usable locally. Takes priority over Lock Screen.",
+          checked = settings.castPrivacyModeEnabled,
+          onCheckedChange = { scope.launch { settingsRepository.setCastPrivacyModeEnabled(it) } },
+          testTag = "settings_cast_privacy_mode_switch",
+        )
+
+        PrivacyScreenBackgroundPresetSelector(
+          appliedPreset = settings.castPrivacyBackgroundPreset,
+          onApplyPreset = { preset ->
+            scope.launch { settingsRepository.setCastPrivacyBackgroundPreset(preset) }
+          },
+        )
 
         val lockScreenAvailable = ExternalDisplayEngine.isLockScreenAvailable(settings.externalDisplayMode)
         Row(

@@ -10,6 +10,7 @@ import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Surface
 import com.example.greatnotes.core.model.ExternalDisplayMode
+import com.example.greatnotes.core.model.PrivacyScreenBackgroundPreset
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,6 +43,8 @@ data class ExternalDisplayManagerState(
   val isActualSharedDisplayLandscape: Boolean = false,
   val presentationContentStage: CastPresentationContentStage = CastPresentationContentStage.LIVE_DOCUMENT,
   val orientationLimitationNote: String? = null,
+  val isPrivacyModeEnabled: Boolean = false,
+  val privacyBackgroundPreset: PrivacyScreenBackgroundPreset = PrivacyScreenBackgroundPreset.BLACK,
 ) {
   val activeDisplay: ConnectedExternalDisplay?
     get() = connectedDisplays.firstOrNull { it.displayId == activeDisplayId }
@@ -84,6 +87,8 @@ class ExternalDisplayManager(
   private var activeMode: ExternalDisplayMode = ExternalDisplayMode.DEFAULT
   private var lockScreenEnabled: Boolean = false
   private var horizontalCastingEnabled: Boolean = false
+  private var privacyModeEnabled: Boolean = false
+  private var privacyBackgroundPreset: PrivacyScreenBackgroundPreset = PrivacyScreenBackgroundPreset.BLACK
   private var isAppInForeground: Boolean = true
   private var isAppPaused: Boolean = false
   private var isEditorActive: Boolean = false
@@ -139,14 +144,20 @@ class ExternalDisplayManager(
     initialMode: ExternalDisplayMode = activeMode,
     initialLockScreenEnabled: Boolean = lockScreenEnabled,
     initialHorizontalCastingEnabled: Boolean = horizontalCastingEnabled,
+    initialPrivacyModeEnabled: Boolean = privacyModeEnabled,
+    initialPrivacyBackgroundPreset: PrivacyScreenBackgroundPreset = privacyBackgroundPreset,
   ) {
     val changed = !isRegistered ||
       activeMode != initialMode ||
       lockScreenEnabled != initialLockScreenEnabled ||
-      horizontalCastingEnabled != initialHorizontalCastingEnabled
+      horizontalCastingEnabled != initialHorizontalCastingEnabled ||
+      privacyModeEnabled != initialPrivacyModeEnabled ||
+      privacyBackgroundPreset != initialPrivacyBackgroundPreset
     activeMode = initialMode
     lockScreenEnabled = initialLockScreenEnabled
     horizontalCastingEnabled = initialHorizontalCastingEnabled
+    privacyModeEnabled = initialPrivacyModeEnabled
+    privacyBackgroundPreset = initialPrivacyBackgroundPreset
     if (!isRegistered) {
       displayManager.registerDisplayListener(displayListener, mainHandler)
       isRegistered = true
@@ -160,6 +171,25 @@ class ExternalDisplayManager(
     if (horizontalCastingEnabled == enabled) return
     horizontalCastingEnabled = enabled
     refreshDisplaysAndAutoActivate()
+  }
+
+  fun updatePrivacyModeEnabled(enabled: Boolean) {
+    if (privacyModeEnabled == enabled) return
+    privacyModeEnabled = enabled
+    if (enabled) {
+      // Privacy Mode strictly overrides Lock Screen; clear any frozen frame immediately
+      clearFrozenSnapshot(nextPhase = CastFreezingPhase.NONE)
+    }
+    reconcilePresentationLifecycle()
+  }
+
+  fun updatePrivacyBackgroundPreset(preset: PrivacyScreenBackgroundPreset) {
+    if (privacyBackgroundPreset == preset) return
+    privacyBackgroundPreset = preset
+    _state.update { it.copy(privacyBackgroundPreset = preset) }
+    if (privacyModeEnabled) {
+      reconcilePresentationLifecycle()
+    }
   }
 
   fun refreshDisplays() {
@@ -420,7 +450,8 @@ class ExternalDisplayManager(
     lockScreenEnabled = enabled
     if (!enabled) {
       clearFrozenSnapshot(nextPhase = CastFreezingPhase.NONE)
-    } else if ((!effectivelyInForeground || !isEditorActive) &&
+    } else if (!privacyModeEnabled &&
+      (!effectivelyInForeground || !isEditorActive) &&
       ExternalDisplayEngine.isLockScreenEffective(activeMode, enabled) &&
       hasRenderedValidFrame &&
       frozenSnapshot == null
@@ -538,6 +569,7 @@ class ExternalDisplayManager(
     if (isEditorActive == isVisible) return
     isEditorActive = isVisible
     if (!isVisible &&
+      !privacyModeEnabled &&
       ExternalDisplayEngine.isLockScreenEffective(activeMode, lockScreenEnabled) &&
       hasRenderedValidFrame &&
       frozenSnapshot == null
@@ -597,7 +629,8 @@ class ExternalDisplayManager(
       return
     }
     isAppPaused = true
-    if (ExternalDisplayEngine.isLockScreenEffective(activeMode, lockScreenEnabled) &&
+    if (!privacyModeEnabled &&
+      ExternalDisplayEngine.isLockScreenEffective(activeMode, lockScreenEnabled) &&
       hasRenderedValidFrame
     ) {
       if (frozenSnapshot == null) {
@@ -632,7 +665,8 @@ class ExternalDisplayManager(
     }
     isAppPaused = true
     isAppInForeground = false
-    if (ExternalDisplayEngine.isLockScreenEffective(activeMode, lockScreenEnabled) &&
+    if (!privacyModeEnabled &&
+      ExternalDisplayEngine.isLockScreenEffective(activeMode, lockScreenEnabled) &&
       hasRenderedValidFrame
     ) {
       if (frozenSnapshot == null) {
@@ -687,6 +721,7 @@ class ExternalDisplayManager(
     latestSnapshot = syncedSnapshot
     val stateNow = _state.value
     if (stateNow.isCastViewActive &&
+      !stateNow.isPrivacyModeEnabled &&
       !stateNow.isFrozenOnSharedDisplay &&
       presentationContentStage == CastPresentationContentStage.LIVE_DOCUMENT
     ) {
@@ -748,6 +783,7 @@ class ExternalDisplayManager(
       isActivityFinishing = isActivityFinishing,
       hasRenderedValidFrame = hasRenderedValidFrame,
       freezingPhase = freezingPhase,
+      privacyModeEnabled = privacyModeEnabled,
     )
 
     if (target == null || decision.outputState == CastLifecycleOutputState.DISCONNECTED) {
@@ -764,12 +800,48 @@ class ExternalDisplayManager(
           isSuspendedInBackground = false,
           lifecycleOutputState = CastLifecycleOutputState.DISCONNECTED,
           statusNote = null,
+          isPrivacyModeEnabled = privacyModeEnabled,
+          privacyBackgroundPreset = privacyBackgroundPreset,
         )
       }
       return
     }
 
     when (decision.outputState) {
+      CastLifecycleOutputState.PRIVACY_SCREEN -> {
+        clearFrozenSnapshot(nextPhase = CastFreezingPhase.NONE)
+        // Push a sanitized privacy-only snapshot containing ZERO notebook content or bitmaps
+        val privacyFrame = ExternalDisplayFrameSnapshot(
+          isPrivacyModeActive = true,
+          privacyBackgroundPreset = privacyBackgroundPreset,
+        )
+        val shown = showOrUpdatePresentationWindow(
+          target = target,
+          mode = activeMode,
+          snapshot = privacyFrame,
+        )
+        _state.update {
+          it.copy(
+            activeDisplayId = target.displayId,
+            isCastViewActive = shown,
+            isLockScreenEnabled = lockScreenEnabled,
+            isLockScreenAvailable = decision.isLockScreenAvailable,
+            isFrozenOnSharedDisplay = false,
+            isFreezingIndicatorVisible = false,
+            freezingPhase = CastFreezingPhase.NONE,
+            isSuspendedInBackground = false,
+            lifecycleOutputState = CastLifecycleOutputState.PRIVACY_SCREEN,
+            isPrivacyModeEnabled = true,
+            privacyBackgroundPreset = privacyBackgroundPreset,
+            statusNote = if (shown) {
+              "${target.name} • Privacy Mode Active (${privacyBackgroundPreset.displayName}) — Notebook hidden"
+            } else {
+              "${target.name} • Privacy Mode requested (requires an Android Presentation display)"
+            },
+          )
+        }
+      }
+
       CastLifecycleOutputState.DUPLICATE_SYSTEM_MIRROR -> {
         clearFrozenSnapshot(nextPhase = CastFreezingPhase.NONE)
         clearAndDismissPresentationWindow()
@@ -784,6 +856,8 @@ class ExternalDisplayManager(
             freezingPhase = CastFreezingPhase.NONE,
             isSuspendedInBackground = false,
             lifecycleOutputState = CastLifecycleOutputState.DUPLICATE_SYSTEM_MIRROR,
+            isPrivacyModeEnabled = false,
+            privacyBackgroundPreset = privacyBackgroundPreset,
             statusNote = "${target.name} • Duplicate Mode (mirroring entire screen; Lock Screen unavailable)",
           )
         }
@@ -894,6 +968,8 @@ class ExternalDisplayManager(
             isSuspendedInBackground = false,
             lifecycleOutputState = CastLifecycleOutputState.LIVE_ACTIVE,
             presentationContentStage = presentationContentStage,
+            isPrivacyModeEnabled = false,
+            privacyBackgroundPreset = privacyBackgroundPreset,
             statusNote = if (shown) {
               when (presentationContentStage) {
                 CastPresentationContentStage.MIRROR_PHONE_DURING_ROTATION ->

@@ -103,6 +103,8 @@ fun GreatnotesApp(
       initialMode = libraryState.settings.externalDisplayMode,
       initialLockScreenEnabled = libraryState.settings.castViewLockScreenEnabled,
       initialHorizontalCastingEnabled = libraryState.settings.horizontalCastingEnabled,
+      initialPrivacyModeEnabled = libraryState.settings.castPrivacyModeEnabled,
+      initialPrivacyBackgroundPreset = libraryState.settings.castPrivacyBackgroundPreset,
     )
     onDispose {}
   }
@@ -117,6 +119,14 @@ fun GreatnotesApp(
 
   LaunchedEffect(libraryState.settings.horizontalCastingEnabled) {
     externalDisplayManager.updateHorizontalCastingEnabled(libraryState.settings.horizontalCastingEnabled)
+  }
+
+  LaunchedEffect(libraryState.settings.castPrivacyModeEnabled) {
+    externalDisplayManager.updatePrivacyModeEnabled(libraryState.settings.castPrivacyModeEnabled)
+  }
+
+  LaunchedEffect(libraryState.settings.castPrivacyBackgroundPreset) {
+    externalDisplayManager.updatePrivacyBackgroundPreset(libraryState.settings.castPrivacyBackgroundPreset)
   }
 
   LaunchedEffect(isInWorkspace) {

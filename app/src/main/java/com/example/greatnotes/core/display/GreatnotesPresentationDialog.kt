@@ -34,6 +34,7 @@ import com.example.greatnotes.core.model.PageContentPayload
 import com.example.greatnotes.core.model.PaperSize
 import com.example.greatnotes.core.model.PaperTemplateType
 import com.example.greatnotes.core.model.Point2D
+import com.example.greatnotes.core.model.PrivacyScreenBackgroundPreset
 import com.example.greatnotes.core.model.ShapeObject
 import com.example.greatnotes.core.model.TapeStripObject
 import com.example.greatnotes.core.model.ViewportState
@@ -96,6 +97,8 @@ data class ExternalDisplayFrameSnapshot(
   val nextPageSnapshot: AdjacentPageSnapshot? = null,
   val singlePageTransitionProgress: Float = 0f,
   val horizontalCastingEnabled: Boolean = false,
+  val isPrivacyModeActive: Boolean = false,
+  val privacyBackgroundPreset: PrivacyScreenBackgroundPreset = PrivacyScreenBackgroundPreset.BLACK,
 ) {
   /**
    * Produces a snapshot in the [CastFreezingPhase.FREEZING_IN_PROGRESS] phase so the bottom-right
@@ -313,6 +316,25 @@ private class ExternalPageCanvasView(
     strokeCap = Paint.Cap.ROUND
     color = Color.parseColor("#60A5FA")
   }
+  private val privacyBadgeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.FILL
+  }
+  private val privacyBadgeStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+  }
+  private val privacyIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeCap = Paint.Cap.ROUND
+    strokeJoin = Paint.Join.ROUND
+  }
+  private val privacyTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    typeface = displayBoldTypeface
+    textAlign = Paint.Align.CENTER
+  }
+  private val privacySubtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    typeface = displayTypeface
+    textAlign = Paint.Align.CENTER
+  }
 
   fun updateFrame(
     snapshot: ExternalDisplayFrameSnapshot,
@@ -407,6 +429,12 @@ private class ExternalPageCanvasView(
 
     // Always report the actual raw rendered surface dimensions (NEVER virtual aspect projection!)
     notifyActualSurfaceDimensionsIfChanged(width, height)
+
+    // Privacy Mode takes absolute priority over everything (live notes, frozen Lock Screen, loading)
+    if (frame.isPrivacyModeActive) {
+      drawPrivacyScreen(canvas, frame.privacyBackgroundPreset)
+      return
+    }
 
     if (frame.isSuspendedBlank) {
       canvas.drawColor(matteSurroundColor)
@@ -773,6 +801,68 @@ private class ExternalPageCanvasView(
     )
 
     postInvalidateOnAnimation()
+  }
+
+  /**
+   * Renders the dedicated full-surface Privacy Screen on the casted display.
+   * Uses ONLY the selected predefined [PrivacyScreenBackgroundPreset] and contrast-safe
+   * foreground indicators — hiding all notebook pages, ink, images, controls, and previews.
+   */
+  private fun drawPrivacyScreen(
+    canvas: Canvas,
+    preset: PrivacyScreenBackgroundPreset,
+  ) {
+    val w = width.toFloat().coerceAtLeast(1f)
+    val h = height.toFloat().coerceAtLeast(1f)
+    canvas.drawColor(preset.backgroundColorArgb.toInt())
+
+    val shortEdge = minOf(w, h).coerceAtLeast(320f)
+    val scale = (shortEdge / 720f).coerceIn(0.65f, 2.2f)
+    val cx = w * 0.5f
+    val cy = h * 0.5f
+
+    // Translucent circular badge behind the privacy lock emblem
+    val badgeRadius = 46f * scale
+    val badgeCy = cy - 48f * scale
+    privacyBadgeFillPaint.color = preset.badgeSurfaceColorArgb.toInt()
+    canvas.drawCircle(cx, badgeCy, badgeRadius, privacyBadgeFillPaint)
+
+    privacyBadgeStrokePaint.color = preset.badgeBorderColorArgb.toInt()
+    privacyBadgeStrokePaint.strokeWidth = (2f * scale).coerceAtLeast(1.4f)
+    canvas.drawCircle(cx, badgeCy, badgeRadius, privacyBadgeStrokePaint)
+
+    // Minimalist vector padlock emblem
+    privacyIconPaint.color = preset.foregroundColorArgb.toInt()
+    privacyIconPaint.strokeWidth = (3.4f * scale).coerceAtLeast(2.2f)
+    val bodyW = 28f * scale
+    val bodyH = 21f * scale
+    val bodyLeft = cx - bodyW * 0.5f
+    val bodyTop = badgeCy - 2f * scale
+    val bodyRect = RectF(bodyLeft, bodyTop, bodyLeft + bodyW, bodyTop + bodyH)
+    canvas.drawRoundRect(bodyRect, 5f * scale, 5f * scale, privacyIconPaint)
+
+    val shackleR = 9.5f * scale
+    val shackleRect = RectF(
+      cx - shackleR,
+      bodyTop - shackleR * 1.45f,
+      cx + shackleR,
+      bodyTop + shackleR * 0.55f,
+    )
+    canvas.drawArc(shackleRect, 180f, 180f, false, privacyIconPaint)
+
+    // Contrast-safe title & status caption
+    privacyTitlePaint.color = preset.foregroundColorArgb.toInt()
+    privacyTitlePaint.textSize = (32f * scale).coerceAtLeast(20f)
+    canvas.drawText("Privacy Mode", cx, cy + 36f * scale, privacyTitlePaint)
+
+    privacySubtitlePaint.color = preset.secondaryForegroundColorArgb.toInt()
+    privacySubtitlePaint.textSize = (18f * scale).coerceAtLeast(13f)
+    canvas.drawText(
+      "Notebook hidden from shared display",
+      cx,
+      cy + 70f * scale,
+      privacySubtitlePaint,
+    )
   }
 
   /**

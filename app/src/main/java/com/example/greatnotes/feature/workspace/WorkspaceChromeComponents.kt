@@ -70,6 +70,7 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.StickyNote2
+import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.UnfoldLess
 import androidx.compose.material.icons.rounded.UnfoldMore
@@ -991,6 +992,9 @@ fun RepositionableToolsToolbar(
   onOpenFlashcards: () -> Unit,
   onToggleCollapsed: () -> Unit,
   modifier: Modifier = Modifier,
+  showMathToolsMenu: Boolean = false,
+  hasActiveMathInstrument: Boolean = false,
+  onToggleMathTools: () -> Unit = {},
   isDragging: Boolean = false,
   onDragStarted: () -> Unit = {},
   onDragDelta: (dx: Float, dy: Float) -> Unit = { _, _ -> },
@@ -1214,6 +1218,14 @@ fun RepositionableToolsToolbar(
           }
 
           ToolbarSection.UTILITIES -> {
+            ToolbarToolButton(
+              icon = Icons.Rounded.Straighten,
+              label = "Mathematics Tools",
+              selected = showMathToolsMenu || hasActiveMathInstrument,
+              accentDotColor = if (hasActiveMathInstrument) MaterialTheme.colorScheme.primary else null,
+              tag = "tool_math_instruments_button",
+              onClick = onToggleMathTools,
+            )
             ToolbarToolButton(
               icon = Icons.Rounded.Image,
               label = "Photo Import",

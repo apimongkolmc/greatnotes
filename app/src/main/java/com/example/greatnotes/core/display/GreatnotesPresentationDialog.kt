@@ -26,6 +26,7 @@ import com.example.greatnotes.core.handwriting.LaserTrailPoint
 import com.example.greatnotes.core.handwriting.LaserTrailPruner
 import com.example.greatnotes.core.handwriting.SharedLaserTimerEngine
 import com.example.greatnotes.core.handwriting.LassoMode
+import com.example.greatnotes.core.handwriting.MathInstrumentOverlayState
 import com.example.greatnotes.core.handwriting.SelectionState
 import com.example.greatnotes.core.model.CanvasRect
 import com.example.greatnotes.core.model.ExternalDisplayMode
@@ -40,6 +41,7 @@ import com.example.greatnotes.core.model.TapeStripObject
 import com.example.greatnotes.core.model.ViewportState
 import com.example.greatnotes.core.rendering.AdjacentPageSnapshot
 import com.example.greatnotes.core.rendering.CanvasObjectRenderer
+import com.example.greatnotes.core.rendering.MathInstrumentRenderer
 import com.example.greatnotes.core.rendering.PageLayoutMode
 import com.example.greatnotes.core.rendering.PageNavigationEngine
 import com.example.greatnotes.core.rendering.PaperTemplateRenderer
@@ -86,6 +88,8 @@ data class ExternalDisplayFrameSnapshot(
   val laserTrail: List<LaserTrailPoint> = emptyList(),
   val laserFadeDurationMs: Long = 1400L,
   val laserOverlay: LaserOverlaySnapshot = LaserOverlaySnapshot(),
+  val mathInstrumentOverlay: MathInstrumentOverlayState = MathInstrumentOverlayState(),
+  val showWritingToolsOnCast: Boolean = true,
   val isFrozen: Boolean = false,
   val freezingPhase: CastFreezingPhase = CastFreezingPhase.NONE,
   val isSuspendedBlank: Boolean = false,
@@ -101,6 +105,17 @@ data class ExternalDisplayFrameSnapshot(
   val privacyBackgroundPreset: PrivacyScreenBackgroundPreset = PrivacyScreenBackgroundPreset.BLACK,
 ) {
   /**
+   * True only when the Settings-only `"Show/Hide Writing Tools"` toggle is ON, an instrument is
+   * active, and Cast View is rendering live (neither frozen nor covered by Privacy Mode).
+   */
+  val shouldRenderWritingToolsOnCast: Boolean
+    get() = showWritingToolsOnCast &&
+      mathInstrumentOverlay.isActive &&
+      !isFrozen &&
+      !isPrivacyModeActive &&
+      !isSuspendedBlank
+
+  /**
    * Produces a snapshot in the [CastFreezingPhase.FREEZING_IN_PROGRESS] phase so the bottom-right
    * `"Freezing"` indicator is displayed while the freezing process is underway.
    */
@@ -111,6 +126,7 @@ data class ExternalDisplayFrameSnapshot(
     liveEditingOverlay = LiveCanvasEditingOverlay(),
     laserTrail = emptyList(),
     laserOverlay = LaserOverlaySnapshot(),
+    mathInstrumentOverlay = MathInstrumentOverlayState(),
     isFrozen = true,
     freezingPhase = CastFreezingPhase.FREEZING_IN_PROGRESS,
     isSuspendedBlank = false,
@@ -130,6 +146,7 @@ data class ExternalDisplayFrameSnapshot(
     liveEditingOverlay = LiveCanvasEditingOverlay(),
     laserTrail = emptyList(),
     laserOverlay = LaserOverlaySnapshot(),
+    mathInstrumentOverlay = MathInstrumentOverlayState(),
     isFrozen = true,
     freezingPhase = phase,
     isSuspendedBlank = false,
@@ -552,6 +569,14 @@ private class ExternalPageCanvasView(
       )
       if (includeLiveOverlays) {
         drawLiveEditingOverlay(canvas, transform.scale)
+        if (snapshot.shouldRenderWritingToolsOnCast) {
+          MathInstrumentRenderer.drawOverlay(
+            canvas = canvas,
+            overlay = snapshot.mathInstrumentOverlay,
+            viewportScale = transform.scale,
+            showInteractiveHandles = false,
+          )
+        }
         drawLaserOverlay(canvas, transform.scale)
       }
       canvas.restore()
@@ -687,6 +712,16 @@ private class ExternalPageCanvasView(
     if (includeLiveOverlays) {
       // Live Lasso marquee, selection bounding box & handles, and live eraser cursor
       drawLiveInteractiveOverlays(canvas, transform.scale)
+
+      // Native Mathematical Instruments rendered on Cast View ONLY when "Show/Hide Writing Tools" is ON
+      if (snapshot.shouldRenderWritingToolsOnCast) {
+        MathInstrumentRenderer.drawOverlay(
+          canvas = canvas,
+          overlay = snapshot.mathInstrumentOverlay,
+          viewportScale = transform.scale,
+          showInteractiveHandles = false,
+        )
+      }
 
       // Ephemeral Laser Pointer trail visible in Cast View
       drawLaserOverlay(canvas, transform.scale)

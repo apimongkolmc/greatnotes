@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -71,6 +72,7 @@ import com.example.greatnotes.core.model.PaperTemplateType
 import com.example.greatnotes.core.model.ToolbarDockPosition
 import com.example.greatnotes.core.storage.GreatnotesSettings
 import com.example.greatnotes.core.storage.SettingsRepository
+import com.example.greatnotes.feature.workspace.CustomColorPickerDialog
 import com.example.greatnotes.feature.workspace.PrivacyScreenBackgroundPresetSelector
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.MaterialDesignStyle
@@ -383,20 +385,36 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(4.dp))
-        Text("Laser Pointer Colour", style = MaterialTheme.typography.labelLarge)
+        val activeLaserColor = settings.activeLaserColorArgb
+        var showSettingsCustomColorDialog by remember { mutableStateOf(false) }
+        val laserColorLabel = if (settings.laserPointerMode == LaserPointerMode.WRITABLE) {
+          "Writable Laser Colour (Shared Custom Palette)"
+        } else {
+          "Classic Laser Pointer Colour (Shared Custom Palette)"
+        }
+        Text(laserColorLabel, style = MaterialTheme.typography.labelLarge)
+        val combinedLaserPalette = (ToolColorPresets.laserColors + settings.sharedCustomColors).distinct()
         Row(
           modifier = Modifier.horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(10.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          ToolColorPresets.laserColors.forEachIndexed { idx, argb ->
-            val selected = settings.laserColorArgb == argb
+          combinedLaserPalette.forEachIndexed { idx, argb ->
+            val selected = activeLaserColor == argb
             Box(
               contentAlignment = Alignment.Center,
               modifier = Modifier
                 .size(48.dp)
                 .clip(CircleShape)
-                .clickable { scope.launch { settingsRepository.setLaserColorArgb(argb) } }
+                .clickable {
+                  scope.launch {
+                    if (settings.laserPointerMode == LaserPointerMode.WRITABLE) {
+                      settingsRepository.setWritableLaserColorArgb(argb)
+                    } else {
+                      settingsRepository.setLaserColorArgb(argb)
+                    }
+                  }
+                }
                 .testTag("settings_laser_color_$idx"),
             ) {
               Box(
@@ -412,6 +430,41 @@ fun SettingsScreen(
               )
             }
           }
+          Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier
+              .size(48.dp)
+              .clip(CircleShape)
+              .clickable { showSettingsCustomColorDialog = true }
+              .testTag("settings_add_shared_custom_color_button"),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "Add color to Shared Custom Palette",
+                modifier = Modifier.size(20.dp),
+              )
+            }
+          }
+        }
+        if (showSettingsCustomColorDialog) {
+          CustomColorPickerDialog(
+            initialColorArgb = activeLaserColor,
+            onDismiss = { showSettingsCustomColorDialog = false },
+            onConfirm = { picked ->
+              scope.launch {
+                settingsRepository.addSharedCustomColor(picked)
+                if (settings.laserPointerMode == LaserPointerMode.WRITABLE) {
+                  settingsRepository.setWritableLaserColorArgb(picked)
+                } else {
+                  settingsRepository.setLaserColorArgb(picked)
+                }
+              }
+              showSettingsCustomColorDialog = false
+            },
+          )
         }
       }
     }
@@ -529,6 +582,14 @@ fun SettingsScreen(
             modifier = Modifier.testTag("settings_horizontal_casting_switch"),
           )
         }
+
+        SettingsSwitchRow(
+          title = "Show/Hide Writing Tools",
+          subtitle = "Show or hide mathematical instruments (Ruler, Protractor, Compass, Triangle Rulers) on the casted display only. Instruments always remain active and visible on your tablet or phone.",
+          checked = settings.castShowWritingTools,
+          onCheckedChange = { scope.launch { settingsRepository.setCastShowWritingTools(it) } },
+          testTag = "settings_cast_show_writing_tools_switch",
+        )
 
         Text(
           text = "Cast View supports both Portrait and Landscape displays automatically when an external display or app screen share (\"${ExternalDisplayEngine.APP_SCREEN_SHARING_STATUS_NAME}\") connects, adapting to receiver dimensions without stretching.",

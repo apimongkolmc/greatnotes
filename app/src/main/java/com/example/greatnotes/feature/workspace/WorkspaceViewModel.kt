@@ -24,6 +24,9 @@ import com.example.greatnotes.core.handwriting.LaserTrailPoint
 import com.example.greatnotes.core.handwriting.LassoEngine
 import com.example.greatnotes.core.handwriting.LassoMode
 import com.example.greatnotes.core.handwriting.LayerAction
+import com.example.greatnotes.core.handwriting.MathInstrumentEngine
+import com.example.greatnotes.core.handwriting.MathInstrumentOverlayState
+import com.example.greatnotes.core.handwriting.MathInstrumentType
 import com.example.greatnotes.core.handwriting.PageMutationCommand
 import com.example.greatnotes.core.handwriting.SelectionFilter
 import com.example.greatnotes.core.handwriting.SelectionState
@@ -37,6 +40,7 @@ import com.example.greatnotes.core.model.ImageObject
 import com.example.greatnotes.core.model.OpenTabSession
 import com.example.greatnotes.core.model.PageContentPayload
 import com.example.greatnotes.core.model.SaveStatus
+import com.example.greatnotes.core.model.StrokeToolType
 import com.example.greatnotes.core.model.TextBoxObject
 import com.example.greatnotes.core.model.ToolbarSection
 import com.example.greatnotes.core.model.TypedBlock
@@ -91,6 +95,7 @@ data class WorkspaceUiState(
   val contextualBarMode: ContextualBottomBarMode = ContextualBottomBarMode.HIDDEN,
   val liveLaserTrail: List<LaserTrailPoint> = emptyList(),
   val liveLaserOverlay: LaserOverlaySnapshot = LaserOverlaySnapshot(),
+  val mathInstrumentOverlay: MathInstrumentOverlayState = MathInstrumentOverlayState(),
   val penColorArgb: Long = ToolColorPresets.penColors[0],
   val pencilColorArgb: Long = 0xFF3A4150L,
   val highlighterColorArgb: Long = ToolColorPresets.highlighterColors[0],
@@ -578,6 +583,24 @@ class WorkspaceViewModel(
     }
   }
 
+  fun syncPersistedToolColors(
+    penColorArgb: Long,
+    pencilColorArgb: Long,
+    highlighterColorArgb: Long,
+    shapeColorArgb: Long,
+    tapeColorArgb: Long,
+  ) {
+    _uiState.update { state ->
+      state.copy(
+        penColorArgb = penColorArgb,
+        pencilColorArgb = pencilColorArgb,
+        highlighterColorArgb = highlighterColorArgb,
+        shapeColorArgb = shapeColorArgb,
+        tapeColorArgb = tapeColorArgb,
+      )
+    }
+  }
+
   fun setActiveColor(colorArgb: Long) {
     _uiState.update { state ->
       val updatedRecent = (listOf(colorArgb) + state.recentColors.filterNot { it == colorArgb }).take(6)
@@ -640,6 +663,133 @@ class WorkspaceViewModel(
   fun consumeStatusMessage() {
     _uiState.update { it.copy(statusMessage = null) }
   }
+
+  // region Native Mathematical Instruments
+  fun toggleMathInstrument(type: MathInstrumentType) {
+    val state = _uiState.value
+    if (state.mathInstrumentOverlay.activeInstrument?.type == type) {
+      dismissMathInstrument()
+      return
+    }
+    val page = state.activePage
+    val pageW = page?.widthPt ?: 595f
+    val pageH = page?.heightPt ?: 842f
+    val created = MathInstrumentEngine.createDefault(
+      type = type,
+      pageWidthPt = pageW,
+      pageHeightPt = pageH,
+    )
+    _uiState.update { current ->
+      val switchToPen = current.activeTool == EditorTool.ERASER ||
+        current.activeTool == EditorTool.LASSO ||
+        current.activeTool == EditorTool.LASER ||
+        current.activeTool == EditorTool.TEXT ||
+        current.activeTool == EditorTool.TAPE
+      current.copy(
+        activeTool = if (switchToPen) EditorTool.PEN else current.activeTool,
+        mathInstrumentOverlay = MathInstrumentOverlayState(activeInstrument = created),
+      )
+    }
+  }
+
+  fun updateMathInstrumentOverlay(overlay: MathInstrumentOverlayState) {
+    _uiState.update { it.copy(mathInstrumentOverlay = overlay) }
+  }
+
+  fun dismissMathInstrument() {
+    _uiState.update { it.copy(mathInstrumentOverlay = MathInstrumentOverlayState()) }
+  }
+
+  fun toggleMathInstrumentSnapping() {
+    _uiState.update { state ->
+      val active = state.mathInstrumentOverlay.activeInstrument ?: return@update state
+      state.copy(
+        mathInstrumentOverlay = state.mathInstrumentOverlay.copy(
+          activeInstrument = active.copy(angleSnappingEnabled = !active.angleSnappingEnabled),
+        ),
+      )
+    }
+  }
+
+  fun flipMathInstrument() {
+    _uiState.update { state ->
+      val active = state.mathInstrumentOverlay.activeInstrument ?: return@update state
+      if (active.type != MathInstrumentType.TRIANGLE_45 && active.type != MathInstrumentType.TRIANGLE_30_60) {
+        return@update state
+      }
+      state.copy(
+        mathInstrumentOverlay = state.mathInstrumentOverlay.copy(
+          activeInstrument = active.copy(isFlipped = !active.isFlipped),
+        ),
+      )
+    }
+  }
+
+  fun resetMathInstrumentAngle() {
+    _uiState.update { state ->
+      val active = state.mathInstrumentOverlay.activeInstrument ?: return@update state
+      state.copy(
+        mathInstrumentOverlay = state.mathInstrumentOverlay.copy(
+          activeInstrument = active.copy(rotationDeg = 0f),
+        ),
+      )
+    }
+  }
+
+  fun stampCompassCircle() {
+    val state = _uiState.value
+    val active = state.mathInstrumentOverlay.activeInstrument ?: return
+    if (active.type != MathInstrumentType.COMPASS || state.isReadOnly) return
+    val before = state.activePageContent ?: return
+    val strokeTool = when (state.activeTool) {
+      EditorTool.PENCIL -> StrokeToolType.PENCIL
+      EditorTool.HIGHLIGHTER -> StrokeToolType.HIGHLIGHTER
+      else -> StrokeToolType.PEN
+    }
+    val committed = MathInstrumentEngine.buildCompassCommittedGeometry(
+      centerXPt = active.centerXPt,
+      centerYPt = active.centerYPt,
+      radiusPt = active.radiusPt,
+      startAngleDeg = 0f,
+      sweepAngleDeg = 360f,
+      tool = strokeTool,
+      colorArgb = state.activeColorArgb,
+      strokeWidthPt = state.activeStrokeWidthPt,
+      zIndex = LassoEngine.maxZIndex(before) + 1,
+    )
+    val circle = committed.fullCircleShape ?: return
+    val after = before.copy(
+      shapes = before.shapes + circle,
+      updatedAtMs = System.currentTimeMillis(),
+    )
+    onPayloadMutated(before, after, "Compass circle")
+  }
+
+  fun stampProtractorAngle() {
+    val state = _uiState.value
+    val active = state.mathInstrumentOverlay.activeInstrument ?: return
+    if (active.type != MathInstrumentType.PROTRACTOR || state.isReadOnly) return
+    val before = state.activePageContent ?: return
+    val strokeTool = when (state.activeTool) {
+      EditorTool.PENCIL -> StrokeToolType.PENCIL
+      EditorTool.HIGHLIGHTER -> StrokeToolType.HIGHLIGHTER
+      else -> StrokeToolType.PEN
+    }
+    val constructed = MathInstrumentEngine.buildProtractorAngleConstruction(
+      instrument = active,
+      tool = strokeTool,
+      colorArgb = state.activeColorArgb,
+      strokeWidthPt = state.activeStrokeWidthPt,
+      baseZIndex = LassoEngine.maxZIndex(before) + 1,
+    )
+    if (constructed.isEmpty()) return
+    val after = before.copy(
+      strokes = before.strokes + constructed,
+      updatedAtMs = System.currentTimeMillis(),
+    )
+    onPayloadMutated(before, after, "Construct ${active.armAngleDeg.toInt()}° angle")
+  }
+  // endregion
   // endregion
 
   // region Mutations, Undo & Redo

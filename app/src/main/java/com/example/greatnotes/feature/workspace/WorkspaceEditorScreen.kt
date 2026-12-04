@@ -146,7 +146,25 @@ fun WorkspaceEditorScreen(
   var castOrientationState by remember { mutableStateOf(CastOrientationState()) }
   var lastBoundPageId by remember { mutableStateOf<String?>(null) }
   var showToolProperties by remember { mutableStateOf(false) }
+  var showMathToolsMenu by remember { mutableStateOf(false) }
   var showPageSidebar by remember { mutableStateOf(false) }
+
+  // Sync persisted independent per-tool colors from DataStore into WorkspaceViewModel
+  LaunchedEffect(
+    settings.penColorArgb,
+    settings.pencilColorArgb,
+    settings.highlighterColorArgb,
+    settings.shapeColorArgb,
+    settings.tapeColorArgb,
+  ) {
+    viewModel.syncPersistedToolColors(
+      penColorArgb = settings.penColorArgb,
+      pencilColorArgb = settings.pencilColorArgb,
+      highlighterColorArgb = settings.highlighterColorArgb,
+      shapeColorArgb = settings.shapeColorArgb,
+      tapeColorArgb = settings.tapeColorArgb,
+    )
+  }
 
   // Stage 4 Edge-Drag Page Creation live preview state
   var edgeDragDirection by remember { mutableStateOf(EdgeDragDirection.NONE) }
@@ -397,6 +415,10 @@ fun WorkspaceEditorScreen(
         }
         WorkspaceShortcutAction.ClearSelectionOrDismiss -> {
           when {
+            showMathToolsMenu -> {
+              showMathToolsMenu = false
+              true
+            }
             showToolProperties -> {
               showToolProperties = false
               true
@@ -423,6 +445,7 @@ fun WorkspaceEditorScreen(
       showStudySheet -> showStudySheet = false
       showElementsSheet -> showElementsSheet = false
       showExportDialog -> showExportDialog = false
+      showMathToolsMenu -> showMathToolsMenu = false
       showToolProperties -> showToolProperties = false
       showPageSidebar -> showPageSidebar = false
       !uiState.selection.isEmpty -> viewModel.clearSelection()
@@ -517,11 +540,13 @@ fun WorkspaceEditorScreen(
     uiState.viewport,
     uiState.liveLaserTrail,
     uiState.liveLaserOverlay,
+    uiState.mathInstrumentOverlay,
     uiState.selection,
     liveEditingOverlay,
     isWhiteboard,
     settings.laserFadeDurationMs,
     settings.horizontalCastingEnabled,
+    settings.castShowWritingTools,
     canvasWidthPx,
     canvasHeightPx,
   ) {
@@ -557,6 +582,8 @@ fun WorkspaceEditorScreen(
       laserTrail = uiState.liveLaserTrail,
       laserFadeDurationMs = settings.laserFadeDurationMs,
       laserOverlay = uiState.liveLaserOverlay,
+      mathInstrumentOverlay = uiState.mathInstrumentOverlay,
+      showWritingToolsOnCast = settings.castShowWritingTools,
       horizontalCastingEnabled = settings.horizontalCastingEnabled,
     )
   }
@@ -991,9 +1018,10 @@ fun WorkspaceEditorScreen(
                 canvasView.activeTool = uiState.activeTool
                 canvasView.activeColorArgb = uiState.activeColorArgb
                 canvasView.tapeColorArgb = uiState.tapeColorArgb
-                canvasView.laserColorArgb = settings.laserColorArgb
+                canvasView.laserColorArgb = settings.activeLaserColorArgb
                 canvasView.laserPointerMode = settings.laserPointerMode
                 canvasView.laserFadeDurationMs = settings.laserFadeDurationMs
+                canvasView.mathInstrumentOverlay = uiState.mathInstrumentOverlay
                 canvasView.pageNavigationDirection = settings.pageNavigationDirection
                 canvasView.canCreatePageByEdgeDrag = canCreatePageAtEndBoundary
                 canvasView.activeStrokeWidthPt = uiState.activeStrokeWidthPt
@@ -1046,6 +1074,9 @@ fun WorkspaceEditorScreen(
                 }
                 canvasView.onLaserOverlayChanged = { overlay ->
                   viewModel.updateLiveLaserOverlay(overlay)
+                }
+                canvasView.onMathInstrumentChanged = { overlay ->
+                  viewModel.updateMathInstrumentOverlay(overlay)
                 }
                 canvasView.onLiveEditingOverlayChanged = { overlay ->
                   liveEditingOverlay = overlay
@@ -1229,12 +1260,23 @@ fun WorkspaceEditorScreen(
               highlighterColorArgb = uiState.highlighterColorArgb,
               shapeColorArgb = uiState.shapeColorArgb,
               tapeColorArgb = uiState.tapeColorArgb,
-              laserColorArgb = settings.laserColorArgb,
+              laserColorArgb = settings.activeLaserColorArgb,
               showElementsSheet = showElementsSheet,
               showStudySheet = showStudySheet,
+              showMathToolsMenu = showMathToolsMenu,
+              hasActiveMathInstrument = uiState.mathInstrumentOverlay.isActive,
+              onToggleMathTools = {
+                if (uiState.isReadOnly) {
+                  viewModel.showMessage("Read-only mode is active — open menu to unlock mathematics tools")
+                } else {
+                  showToolProperties = false
+                  showMathToolsMenu = !showMathToolsMenu
+                }
+              },
               isDragging = isDraggingToolbar,
               onDragStarted = {
                 showToolProperties = false
+                showMathToolsMenu = false
                 dragStartLeftPx = restingToolbarLeftPx
                 dragStartTopPx = restingToolbarTopPx
                 dragOffsetX = 0f
@@ -1290,10 +1332,12 @@ fun WorkspaceEditorScreen(
                 if (uiState.isReadOnly && tool != EditorTool.LASER) {
                   viewModel.showMessage("Read-only mode is active — open menu to unlock editing")
                 } else if (uiState.activeTool == tool) {
+                  showMathToolsMenu = false
                   showToolProperties = !showToolProperties
                 } else {
                   viewModel.selectTool(tool)
                   showToolProperties = false
+                  showMathToolsMenu = false
                 }
               },
               onImportPhoto = {
@@ -1335,7 +1379,10 @@ fun WorkspaceEditorScreen(
               },
               onToggleCollapsed = {
                 val nextCollapsed = !settings.toolbarCollapsed
-                if (nextCollapsed) showToolProperties = false
+                if (nextCollapsed) {
+                  showToolProperties = false
+                  showMathToolsMenu = false
+                }
                 scope.launch { settingsRepository.setToolbarCollapsed(nextCollapsed) }
               },
               modifier = Modifier
@@ -1358,7 +1405,7 @@ fun WorkspaceEditorScreen(
                 },
             )
 
-            // Tool Properties Panel & Lasso Selection Action Bar
+            // Tool Properties Panel, Mathematics Tools Picker & Active HUD, and Lasso Selection Action Bar
             val isToolbarHorizontalTop = settings.toolbarDockPosition.isTopRow &&
               !FloatingToolbarSnapEngine.shouldUseVerticalLayout(settings.toolbarDockPosition, windowProfile.widthDp)
             val panelTopOffset = if (isToolbarHorizontalTop && !settings.toolbarCollapsed) {
@@ -1376,6 +1423,49 @@ fun WorkspaceEditorScreen(
               verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               AnimatedVisibility(
+                visible = showMathToolsMenu && !isDraggingToolbar && !uiState.isReadOnly,
+                enter = slideInVertically { -it / 2 } + fadeIn(),
+                exit = slideOutVertically { -it / 2 } + fadeOut(),
+              ) {
+                MathInstrumentsPickerPanel(
+                  activeInstrument = uiState.mathInstrumentOverlay.activeInstrument,
+                  onSelectInstrument = { type ->
+                    viewModel.toggleMathInstrument(type)
+                    showMathToolsMenu = false
+                  },
+                  onClearInstrument = {
+                    viewModel.dismissMathInstrument()
+                    showMathToolsMenu = false
+                  },
+                  onDismiss = { showMathToolsMenu = false },
+                )
+              }
+
+              AnimatedVisibility(
+                visible = uiState.mathInstrumentOverlay.activeInstrument != null &&
+                  !showMathToolsMenu &&
+                  !showToolProperties &&
+                  !isDraggingToolbar,
+                enter = fadeIn(),
+                exit = fadeOut(),
+              ) {
+                uiState.mathInstrumentOverlay.activeInstrument?.let { activeMath ->
+                  ActiveMathInstrumentHudBar(
+                    instrument = activeMath,
+                    liveMeasurementLabel = uiState.mathInstrumentOverlay.liveMeasurementLabel,
+                    isReadOnly = uiState.isReadOnly,
+                    onToggleSnapping = { viewModel.toggleMathInstrumentSnapping() },
+                    onFlipTriangle = { viewModel.flipMathInstrument() },
+                    onResetAngle = { viewModel.resetMathInstrumentAngle() },
+                    onStampCompassCircle = { viewModel.stampCompassCircle() },
+                    onStampProtractorAngle = { viewModel.stampProtractorAngle() },
+                    onSwitchInstrument = { showMathToolsMenu = true },
+                    onDismiss = { viewModel.dismissMathInstrument() },
+                  )
+                }
+              }
+
+              AnimatedVisibility(
                 visible = showToolProperties && !isDraggingToolbar && (!uiState.isReadOnly || uiState.activeTool == EditorTool.LASER),
                 enter = slideInVertically { -it / 2 } + fadeIn(),
                 exit = slideOutVertically { -it / 2 } + fadeOut(),
@@ -1383,7 +1473,25 @@ fun WorkspaceEditorScreen(
                 ToolPropertiesFloatingPanel(
                   uiState = uiState,
                   settings = settings,
-                  onSelectColor = { viewModel.setActiveColor(it) },
+                  onSelectColor = { argb ->
+                    val activeTool = uiState.activeTool
+                    viewModel.setActiveColor(argb)
+                    scope.launch {
+                      when (activeTool) {
+                        EditorTool.PENCIL -> settingsRepository.setPencilColorArgb(argb)
+                        EditorTool.HIGHLIGHTER -> settingsRepository.setHighlighterColorArgb(argb)
+                        EditorTool.SHAPE -> settingsRepository.setShapeColorArgb(argb)
+                        EditorTool.TAPE -> settingsRepository.setTapeColorArgb(argb)
+                        else -> settingsRepository.setPenColorArgb(argb)
+                      }
+                    }
+                  },
+                  onAddSharedCustomColor = { argb ->
+                    scope.launch { settingsRepository.addSharedCustomColor(argb) }
+                  },
+                  onRemoveSharedCustomColor = { argb ->
+                    scope.launch { settingsRepository.removeSharedCustomColor(argb) }
+                  },
                   onChangeStrokeWidth = { viewModel.setActiveStrokeWidth(it) },
                   onSelectEraserMode = { viewModel.setEraserMode(it) },
                   onChangeEraserRadius = { viewModel.setEraserRadius(it) },
@@ -1408,6 +1516,9 @@ fun WorkspaceEditorScreen(
                   onSelectLaserColor = { argb ->
                     scope.launch { settingsRepository.setLaserColorArgb(argb) }
                   },
+                  onSelectWritableLaserColor = { argb ->
+                    scope.launch { settingsRepository.setWritableLaserColorArgb(argb) }
+                  },
                   onSelectLaserPointerMode = { mode ->
                     scope.launch { settingsRepository.setLaserPointerMode(mode) }
                   },
@@ -1430,6 +1541,7 @@ fun WorkspaceEditorScreen(
                   canEditImage = uiState.selectedSingleImage != null,
                   canEditLink = uiState.selectedSingleHyperlink != null,
                   canConvertHandwriting = uiState.selection.strokeIds.isNotEmpty(),
+                  sharedCustomColors = settings.sharedCustomColors,
                   onEditText = { uiState.selectedSingleTextBox?.let { editingTextBox = it to true } },
                   onEditImage = { uiState.selectedSingleImage?.let { editingImage = it } },
                   onEditLink = { uiState.selectedSingleHyperlink?.let { editingHyperlink = it to true } },

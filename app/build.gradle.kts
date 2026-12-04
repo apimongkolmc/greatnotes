@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.greatnotes.k7m2vx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 8
-    versionName = "2.0.0_beta2"
+    versionCode = 9
+    versionName = "2.0.0_beta3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

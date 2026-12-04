@@ -1,9 +1,11 @@
 package com.example.greatnotes.feature.workspace
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +22,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -40,6 +44,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -67,19 +72,22 @@ import com.example.greatnotes.core.handwriting.LassoMode
 import com.example.greatnotes.core.handwriting.LayerAction
 import com.example.greatnotes.core.handwriting.SelectionFilter
 import com.example.greatnotes.core.handwriting.ShapeCreationMode
+import com.example.greatnotes.core.handwriting.SharedCustomColorPaletteEngine
 import com.example.greatnotes.core.handwriting.SharedLaserTimerEngine
 import com.example.greatnotes.core.handwriting.ToolColorPresets
 import com.example.greatnotes.core.storage.GreatnotesSettings
 
 /**
  * Contextual Material 3 Expressive floating property panel for the active handwriting tool
- * (Pen, Pencil, Highlighter, Eraser, Shapes, Lasso).
+ * (Pen, Pencil, Highlighter, Eraser, Shapes, Lasso, Tape, Laser Pointer).
  */
 @Composable
 fun ToolPropertiesFloatingPanel(
   uiState: WorkspaceUiState,
   settings: GreatnotesSettings,
   onSelectColor: (Long) -> Unit,
+  onAddSharedCustomColor: (Long) -> Unit = {},
+  onRemoveSharedCustomColor: (Long) -> Unit = {},
   onChangeStrokeWidth: (Float) -> Unit,
   onSelectEraserMode: (EraserMode) -> Unit,
   onChangeEraserRadius: (Float) -> Unit,
@@ -94,6 +102,7 @@ fun ToolPropertiesFloatingPanel(
   onRevealAllTape: () -> Unit = {},
   onClearAllTape: () -> Unit = {},
   onSelectLaserColor: (Long) -> Unit = {},
+  onSelectWritableLaserColor: (Long) -> Unit = onSelectLaserColor,
   onSelectLaserPointerMode: (LaserPointerMode) -> Unit = {},
   onChangeLaserFadeMs: (Long) -> Unit = {},
   onDismiss: () -> Unit,
@@ -147,9 +156,10 @@ fun ToolPropertiesFloatingPanel(
 
           ColorSwatchRow(
             palette = palette,
-            recentColors = uiState.recentColors,
+            sharedCustomColors = settings.sharedCustomColors,
             selectedArgb = uiState.activeColorArgb,
             onSelect = onSelectColor,
+            onRemoveCustomColor = onRemoveSharedCustomColor,
             onOpenCustomPicker = { showCustomColorDialog = true },
           )
 
@@ -230,9 +240,10 @@ fun ToolPropertiesFloatingPanel(
 
           ColorSwatchRow(
             palette = ToolColorPresets.penColors,
-            recentColors = uiState.recentColors,
+            sharedCustomColors = settings.sharedCustomColors,
             selectedArgb = uiState.activeColorArgb,
             onSelect = onSelectColor,
+            onRemoveCustomColor = onRemoveSharedCustomColor,
             onOpenCustomPicker = { showCustomColorDialog = true },
           )
 
@@ -361,9 +372,10 @@ fun ToolPropertiesFloatingPanel(
           )
           ColorSwatchRow(
             palette = ToolColorPresets.tapeColors,
-            recentColors = emptyList(),
+            sharedCustomColors = settings.sharedCustomColors,
             selectedArgb = uiState.tapeColorArgb,
             onSelect = onSelectColor,
+            onRemoveCustomColor = onRemoveSharedCustomColor,
             onOpenCustomPicker = { showCustomColorDialog = true },
           )
           Row(
@@ -416,12 +428,25 @@ fun ToolPropertiesFloatingPanel(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
-          Text("Laser Colour", style = MaterialTheme.typography.labelLarge)
+          val activeLaserColor = settings.activeLaserColorArgb
+          val laserLabel = if (settings.laserPointerMode == LaserPointerMode.WRITABLE) {
+            "Writable Laser Colour"
+          } else {
+            "Laser Pointer Colour"
+          }
+          Text(laserLabel, style = MaterialTheme.typography.labelLarge)
           ColorSwatchRow(
             palette = ToolColorPresets.laserColors,
-            recentColors = emptyList(),
-            selectedArgb = settings.laserColorArgb,
-            onSelect = onSelectLaserColor,
+            sharedCustomColors = settings.sharedCustomColors,
+            selectedArgb = activeLaserColor,
+            onSelect = { argb ->
+              if (settings.laserPointerMode == LaserPointerMode.WRITABLE) {
+                onSelectWritableLaserColor(argb)
+              } else {
+                onSelectLaserColor(argb)
+              }
+            },
+            onRemoveCustomColor = onRemoveSharedCustomColor,
             onOpenCustomPicker = { showCustomColorDialog = true },
           )
         }
@@ -430,14 +455,25 @@ fun ToolPropertiesFloatingPanel(
   }
 
   if (showCustomColorDialog) {
+    val initialColor = if (uiState.activeTool == EditorTool.LASER) {
+      settings.activeLaserColorArgb
+    } else {
+      uiState.activeColorArgb
+    }
     CustomColorPickerDialog(
-      initialColorArgb = if (uiState.activeTool == EditorTool.LASER) settings.laserColorArgb else uiState.activeColorArgb,
+      initialColorArgb = initialColor,
       onDismiss = { showCustomColorDialog = false },
       onConfirm = { argb ->
+        val normalized = SharedCustomColorPaletteEngine.normalizeOpaqueColor(argb)
+        onAddSharedCustomColor(normalized)
         if (uiState.activeTool == EditorTool.LASER) {
-          onSelectLaserColor(argb)
+          if (settings.laserPointerMode == LaserPointerMode.WRITABLE) {
+            onSelectWritableLaserColor(normalized)
+          } else {
+            onSelectLaserColor(normalized)
+          }
         } else {
-          onSelectColor(argb)
+          onSelectColor(normalized)
         }
         showCustomColorDialog = false
       },
@@ -452,6 +488,7 @@ fun ToolPropertiesFloatingPanel(
 fun SelectionActionFloatingBar(
   selectionCount: Int,
   isLocked: Boolean,
+  sharedCustomColors: List<Long> = emptyList(),
   canEditText: Boolean = false,
   canEditImage: Boolean = false,
   canEditLink: Boolean = false,
@@ -531,22 +568,52 @@ fun SelectionActionFloatingBar(
         Icon(Icons.Rounded.Palette, contentDescription = "Recolor selection")
       }
       DropdownMenu(expanded = showColorMenu, onDismissRequest = { showColorMenu = false }) {
-        Row(
+        Column(
           modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          ToolColorPresets.penColors.forEach { argb ->
-            Box(
-              modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(Color(argb))
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                .clickable {
-                  onRecolor(argb)
-                  showColorMenu = false
-                },
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            ToolColorPresets.penColors.forEach { argb ->
+              Box(
+                modifier = Modifier
+                  .size(28.dp)
+                  .clip(CircleShape)
+                  .background(Color(argb))
+                  .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                  .clickable {
+                    onRecolor(argb)
+                    showColorMenu = false
+                  },
+              )
+            }
+          }
+          if (sharedCustomColors.isNotEmpty()) {
+            Text(
+              text = "Shared Custom Colors",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Row(
+              modifier = Modifier.horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              sharedCustomColors.forEach { argb ->
+                Box(
+                  modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(Color(argb))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                    .clickable {
+                      onRecolor(argb)
+                      showColorMenu = false
+                    },
+                )
+              }
+            }
           }
         }
       }
@@ -606,15 +673,19 @@ fun SelectionActionFloatingBar(
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ColorSwatchRow(
   palette: List<Long>,
-  recentColors: List<Long>,
+  sharedCustomColors: List<Long>,
   selectedArgb: Long,
   onSelect: (Long) -> Unit,
+  onRemoveCustomColor: (Long) -> Unit,
   onOpenCustomPicker: () -> Unit,
 ) {
-  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+  var editingCustomPalette by remember { mutableStateOf(false) }
+
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -625,13 +696,47 @@ private fun ColorSwatchRow(
       palette.forEach { argb ->
         ColorSwatchDot(
           argb = argb,
-          selected = selectedArgb == argb,
+          selected = SharedCustomColorPaletteEngine.normalizeOpaqueColor(selectedArgb) ==
+            SharedCustomColorPaletteEngine.normalizeOpaqueColor(argb),
           onClick = { onSelect(argb) },
         )
       }
+    }
+
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = "Shared Custom Palette",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      if (sharedCustomColors.isNotEmpty()) {
+        Text(
+          text = if (editingCustomPalette) "Done" else "Manage",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.primary,
+          modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { editingCustomPalette = !editingCustomPalette }
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+      }
+    }
+
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .testTag("shared_custom_palette_row"),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
       Surface(
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        color = MaterialTheme.colorScheme.primaryContainer,
         modifier = Modifier
           .size(32.dp)
           .clip(CircleShape)
@@ -639,25 +744,67 @@ private fun ColorSwatchRow(
           .testTag("custom_color_button"),
       ) {
         Box(contentAlignment = Alignment.Center) {
-          Icon(Icons.Rounded.Palette, contentDescription = "Custom color", modifier = Modifier.size(18.dp))
+          Icon(
+            Icons.Rounded.Add,
+            contentDescription = "Add shared custom color",
+            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.size(18.dp),
+          )
         }
       }
-    }
 
-    val extraRecents = recentColors.filter { it !in palette }
-    if (extraRecents.isNotEmpty()) {
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text("Recent:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        extraRecents.forEach { argb ->
-          ColorSwatchDot(
-            argb = argb,
-            selected = selectedArgb == argb,
-            onClick = { onSelect(argb) },
-            sizeDp = 24,
-          )
+      if (sharedCustomColors.isEmpty()) {
+        Text(
+          text = "Tap + to add custom colors shared across all tools",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      } else {
+        sharedCustomColors.forEachIndexed { idx, argb ->
+          Box(contentAlignment = Alignment.TopEnd) {
+            Box(
+              modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(Color(argb))
+                .border(
+                  width = if (SharedCustomColorPaletteEngine.normalizeOpaqueColor(selectedArgb) == argb) 2.8.dp else 1.dp,
+                  color = if (SharedCustomColorPaletteEngine.normalizeOpaqueColor(selectedArgb) == argb) {
+                    MaterialTheme.colorScheme.primary
+                  } else {
+                    MaterialTheme.colorScheme.outlineVariant
+                  },
+                  shape = CircleShape,
+                )
+                .combinedClickable(
+                  onClick = {
+                    if (editingCustomPalette) {
+                      onRemoveCustomColor(argb)
+                    } else {
+                      onSelect(argb)
+                    }
+                  },
+                  onLongClick = { editingCustomPalette = true },
+                )
+                .testTag("shared_custom_color_$idx"),
+            )
+            if (editingCustomPalette) {
+              Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(14.dp),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = "Remove custom color",
+                    tint = MaterialTheme.colorScheme.onError,
+                    modifier = Modifier.size(10.dp),
+                  )
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -727,22 +874,30 @@ private fun ThicknessPresetRow(
 }
 
 @Composable
-private fun CustomColorPickerDialog(
+fun CustomColorPickerDialog(
   initialColorArgb: Long,
   onDismiss: () -> Unit,
   onConfirm: (Long) -> Unit,
 ) {
-  val initial = Color(initialColorArgb)
+  val normalizedInitial = SharedCustomColorPaletteEngine.normalizeOpaqueColor(initialColorArgb)
+  val initial = Color(normalizedInitial)
   var r by remember { mutableFloatStateOf(initial.red) }
   var g by remember { mutableFloatStateOf(initial.green) }
   var b by remember { mutableFloatStateOf(initial.blue) }
+  var hexText by remember { mutableStateOf(SharedCustomColorPaletteEngine.formatHexRgb(normalizedInitial)) }
   val previewColor = Color(red = r, green = g, blue = b, alpha = 1f)
+  val previewArgb = SharedCustomColorPaletteEngine.normalizeOpaqueColor(previewColor.toArgb().toLong() and 0xFFFFFFFFL)
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Custom Ink Color") },
+    title = { Text("Add Shared Custom Color") },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+          text = "Saved to your shared custom palette for Pen, Pencil, Highlighter, Shapes, Tape, and Laser Pointer. Each tool keeps its own independent selection and opacity.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Box(
           modifier = Modifier
             .fillMaxWidth()
@@ -751,22 +906,58 @@ private fun CustomColorPickerDialog(
             .background(previewColor)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
         )
+        OutlinedTextField(
+          value = hexText,
+          onValueChange = { next ->
+            hexText = next.uppercase().take(7)
+            SharedCustomColorPaletteEngine.parseHexRgb(next)?.let { parsed ->
+              val c = Color(parsed)
+              r = c.red
+              g = c.green
+              b = c.blue
+            }
+          },
+          label = { Text("Hex (#RRGGBB)") },
+          singleLine = true,
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("custom_color_hex_input"),
+        )
         Text("Red (${(r * 255).toInt()})", style = MaterialTheme.typography.labelMedium)
-        Slider(value = r, onValueChange = { r = it })
+        Slider(
+          value = r,
+          onValueChange = {
+            r = it
+            val argb = Color(r, g, b, 1f).toArgb().toLong() and 0xFFFFFFFFL
+            hexText = SharedCustomColorPaletteEngine.formatHexRgb(argb)
+          },
+        )
         Text("Green (${(g * 255).toInt()})", style = MaterialTheme.typography.labelMedium)
-        Slider(value = g, onValueChange = { g = it })
+        Slider(
+          value = g,
+          onValueChange = {
+            g = it
+            val argb = Color(r, g, b, 1f).toArgb().toLong() and 0xFFFFFFFFL
+            hexText = SharedCustomColorPaletteEngine.formatHexRgb(argb)
+          },
+        )
         Text("Blue (${(b * 255).toInt()})", style = MaterialTheme.typography.labelMedium)
-        Slider(value = b, onValueChange = { b = it })
+        Slider(
+          value = b,
+          onValueChange = {
+            b = it
+            val argb = Color(r, g, b, 1f).toArgb().toLong() and 0xFFFFFFFFL
+            hexText = SharedCustomColorPaletteEngine.formatHexRgb(argb)
+          },
+        )
       }
     },
     confirmButton = {
       TextButton(
-        onClick = {
-          val argb = previewColor.toArgb().toLong() and 0xFFFFFFFFL
-          onConfirm(argb)
-        },
+        onClick = { onConfirm(previewArgb) },
+        modifier = Modifier.testTag("custom_color_confirm_button"),
       ) {
-        Text("Apply")
+        Text("Add & Apply")
       }
     },
     dismissButton = {

@@ -30,6 +30,10 @@ import com.example.greatnotes.core.handwriting.LaserTrailPoint
 import com.example.greatnotes.core.handwriting.SharedLaserTimerEngine
 import com.example.greatnotes.core.handwriting.LassoEngine
 import com.example.greatnotes.core.handwriting.LassoMode
+import com.example.greatnotes.core.handwriting.MathHitZone
+import com.example.greatnotes.core.handwriting.MathInstrumentEngine
+import com.example.greatnotes.core.handwriting.MathInstrumentOverlayState
+import com.example.greatnotes.core.handwriting.MathInstrumentType
 import com.example.greatnotes.core.handwriting.SelectionFilter
 import com.example.greatnotes.core.handwriting.SelectionState
 import com.example.greatnotes.core.handwriting.ShapeCreationMode
@@ -64,6 +68,7 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * High-responsiveness Native Android Canvas View for Greatnotes Stage 4.
@@ -232,12 +237,38 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   var onLaserTrailUpdated: ((List<LaserTrailPoint>) -> Unit)? = null
   var onLaserOverlayChanged: ((LaserOverlaySnapshot) -> Unit)? = null
   var onLiveEditingOverlayChanged: ((LiveCanvasEditingOverlay) -> Unit)? = null
+  var onMathInstrumentChanged: ((MathInstrumentOverlayState) -> Unit)? = null
   var onTextBoxTapped: ((TextBoxObject) -> Unit)? = null
   var onCreateTextBoxAt: ((Float, Float) -> Unit)? = null
   var onHyperlinkActivated: ((HyperlinkObject) -> Unit)? = null
   var onTapeToggled: ((String) -> Unit)? = null
   var onShortcutAction: ((WorkspaceShortcutAction) -> Unit)? = null
   var onCanvasSizeChanged: ((Int, Int) -> Unit)? = null
+
+  // Native Greatnotes 2.0 Mathematical Instrument state (always visible on host when active)
+  var mathInstrumentOverlay: MathInstrumentOverlayState = MathInstrumentOverlayState()
+    set(value) {
+      if (field != value) {
+        field = value
+        invalidate()
+      }
+    }
+
+  private var activeMathHitZone: MathHitZone = MathHitZone.NONE
+  private var mathDragStartPageX: Float = 0f
+  private var mathDragStartPageY: Float = 0f
+  private var mathOriginStartX: Float = 0f
+  private var mathOriginStartY: Float = 0f
+  private var mathInitialPointerAngleDeg: Float = 0f
+  private var mathInitialRotationDeg: Float = 0f
+  private var compassLastSweepAngleDeg: Float = 0f
+  private var lockedMathSnapEdgeId: Int? = null
+  private var lockedMathSnapInstrumentType: MathInstrumentType? = null
+  private var mathSnapStartX: Float = 0f
+  private var mathSnapStartY: Float = 0f
+  private var mathSnapStartAngleDeg: Float = 0f
+  private var mathSnapCumulativeAngleDeg: Float = 0f
+  private var mathSnapLastAngleDeg: Float = 0f
 
   private val holdToShapeRunnable = Runnable {
     if (isDrawingStroke && snappedPreviewShape == null && activePoints.size >= 6) {
@@ -859,7 +890,9 @@ class GreatnotesCanvasView(context: Context) : View(context) {
 
     // Two-finger gesture always pans/zooms or performs continuous page scrolling
     if (event.pointerCount > 1) {
-      if (isDrawingStroke || isDrawingTape || isErasing || isLaserActive || lassoDragMode != LassoDragMode.NONE) {
+      if (isDrawingStroke || isDrawingTape || isErasing || isLaserActive ||
+        lassoDragMode != LassoDragMode.NONE || activeMathHitZone != MathHitZone.NONE
+      ) {
         cancelActiveGesture()
       }
       handleMultiTouchPan(event)
@@ -872,11 +905,12 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     val effectiveTool = if (isStylusEraserEnd) EditorTool.ERASER else activeTool
     // Laser Pointer never mutates permanent content, so allow it even during Read-Only viewing.
     val allowToolInReadOnly = effectiveTool == EditorTool.LASER
+    val isPalmRejected = shouldRejectAsPalm(event, isStylus || isStylusEraserEnd)
     val touchOutsidePaperForPan = actionMasked == MotionEvent.ACTION_DOWN &&
       shouldPanFromMarginOrBezel(event, effectiveTool, isStylus || isStylusEraserEnd)
     val shouldPanInstead = (isReadOnly && !allowToolInReadOnly) ||
       isMouseSecondaryOrMiddleButton ||
-      shouldRejectAsPalm(event, isStylus || isStylusEraserEnd) ||
+      isPalmRejected ||
       touchOutsidePaperForPan
 
     when (actionMasked) {
@@ -888,6 +922,21 @@ class GreatnotesCanvasView(context: Context) : View(context) {
         hasFinishedCurrentPanGesture = false
         hasCommittedEdgeDragInGesture = false
         resetEdgeDragPreview()
+
+        // Priority interception for active Mathematical Instruments: touching instrument body or
+        // handles moves/rotates/adjusts/sweeps the instrument WITHOUT triggering accidental ink.
+        val activeMath = mathInstrumentOverlay.activeInstrument
+        if (!isReadOnly && !isMouseSecondaryOrMiddleButton && !isPalmRejected && activeMath != null) {
+          val downPx = viewport.screenToPageX(event.x)
+          val downPy = viewport.screenToPageY(event.y)
+          val hitZone = MathInstrumentEngine.hitTest(activeMath, downPx, downPy, viewport.state.scale)
+          if (hitZone != MathHitZone.NONE) {
+            cancelAnimatorsOnly()
+            startMathInstrumentInteraction(hitZone, downPx, downPy)
+            return true
+          }
+        }
+
         val wasAnimatingTransition = singlePageTransitionAnimator != null
         if (shouldPanInstead || wasAnimatingTransition) {
           // Interrupt any in-flight swipe animation seamlessly (carrying over exact pixel offset!)
@@ -913,6 +962,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       MotionEvent.ACTION_MOVE -> {
         if (scaleDetector.isInProgress) return true
         when {
+          activeMathHitZone != MathHitZone.NONE -> continueMathInstrumentInteraction(event)
           isDrawingStroke -> continueDrawing(event)
           isDrawingTape -> continueTapeInteraction(event)
           isErasing -> continueErasing(event)
@@ -939,6 +989,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
 
       MotionEvent.ACTION_UP -> {
         when {
+          activeMathHitZone != MathHitZone.NONE -> finishMathInstrumentInteraction()
           isDrawingStroke -> finishDrawing(event)
           isDrawingTape -> finishTapeInteraction(event)
           isErasing -> finishErasing()
@@ -1032,6 +1083,12 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     if (isInfiniteCanvas || width <= 0 || height <= 0) return false
     val px = viewport.screenToPageX(event.x)
     val py = viewport.screenToPageY(event.y)
+
+    mathInstrumentOverlay.activeInstrument?.let { instrument ->
+      if (MathInstrumentEngine.hitTest(instrument, px, py, viewport.state.scale) != MathHitZone.NONE) {
+        return false
+      }
+    }
 
     if (effectiveTool == EditorTool.LASSO) {
       if (isPointOnLassoSelectionOrHandle(px, py)) return false
@@ -2047,6 +2104,241 @@ class GreatnotesCanvasView(context: Context) : View(context) {
   }
   // endregion
 
+  // region Mathematical Instruments Interaction
+  private fun startMathInstrumentInteraction(hitZone: MathHitZone, pageX: Float, pageY: Float) {
+    val instrument = mathInstrumentOverlay.activeInstrument ?: return
+    activeMathHitZone = hitZone
+    mathDragStartPageX = pageX
+    mathDragStartPageY = pageY
+    mathOriginStartX = instrument.centerXPt
+    mathOriginStartY = instrument.centerYPt
+    mathInitialRotationDeg = instrument.rotationDeg
+    mathInitialPointerAngleDeg = Math.toDegrees(
+      atan2((pageY - instrument.centerYPt).toDouble(), (pageX - instrument.centerXPt).toDouble()),
+    ).toFloat()
+
+    if (hitZone == MathHitZone.COMPASS_SWEEP_HANDLE && instrument.type == MathInstrumentType.COMPASS) {
+      val startDeg = MathInstrumentEngine.normalizeAngle(mathInitialPointerAngleDeg)
+      compassLastSweepAngleDeg = startDeg
+      val updated = instrument.copy(
+        armAngleDeg = startDeg,
+        activeCompassArcStartDeg = startDeg,
+        activeCompassArcSweepDeg = 0f,
+      )
+      val label = "r ${String.format("%.1f", updated.radiusCm)} cm • 0°"
+      updateLocalMathOverlay(
+        mathInstrumentOverlay.copy(
+          activeInstrument = updated,
+          activeEdgeHighlightId = 0,
+          liveMeasurementLabel = label,
+        ),
+      )
+    } else if (hitZone == MathHitZone.PROTRACTOR_ARM_HANDLE && instrument.type == MathInstrumentType.PROTRACTOR) {
+      updateLocalMathOverlay(
+        mathInstrumentOverlay.copy(
+          liveMeasurementLabel = "${instrument.armAngleDeg.roundToInt()}°",
+        ),
+      )
+    } else {
+      invalidate()
+    }
+  }
+
+  private fun continueMathInstrumentInteraction(event: MotionEvent) {
+    val instrument = mathInstrumentOverlay.activeInstrument ?: return
+    val px = viewport.screenToPageX(event.x)
+    val py = viewport.screenToPageY(event.y)
+
+    when (activeMathHitZone) {
+      MathHitZone.MOVE_BODY, MathHitZone.COMPASS_CENTER_HANDLE -> {
+        val dx = px - mathDragStartPageX
+        val dy = py - mathDragStartPageY
+        val updated = instrument.copy(
+          centerXPt = mathOriginStartX + dx,
+          centerYPt = mathOriginStartY + dy,
+        )
+        val label = if (instrument.type == MathInstrumentType.COMPASS) {
+          "r ${String.format("%.1f", updated.radiusCm)} cm"
+        } else {
+          null
+        }
+        updateLocalMathOverlay(
+          mathInstrumentOverlay.copy(activeInstrument = updated, liveMeasurementLabel = label),
+        )
+      }
+
+      MathHitZone.ROTATE_HANDLE -> {
+        val currentAngle = Math.toDegrees(
+          atan2((py - instrument.centerYPt).toDouble(), (px - instrument.centerXPt).toDouble()),
+        ).toFloat()
+        val delta = currentAngle - mathInitialPointerAngleDeg
+        val rawRotation = MathInstrumentEngine.normalizeAngle(mathInitialRotationDeg + delta)
+        val snappedRotation = MathInstrumentEngine.snapAngleDegrees(
+          rawDeg = rawRotation,
+          snappingEnabled = instrument.angleSnappingEnabled,
+        )
+        val updated = instrument.copy(rotationDeg = snappedRotation)
+        val displayAngle = snappedRotation.roundToInt() % 360
+        updateLocalMathOverlay(
+          mathInstrumentOverlay.copy(
+            activeInstrument = updated,
+            liveMeasurementLabel = "$displayAngle°",
+          ),
+        )
+      }
+
+      MathHitZone.COMPASS_RADIUS_HANDLE -> {
+        val dist = hypot(px - instrument.centerXPt, py - instrument.centerYPt)
+        // Radius handle sits at ~62% of radius, or user can pull outward directly
+        val desiredRadius = (dist / 0.62f).coerceIn(
+          MathInstrumentEngine.MIN_RADIUS_PT,
+          MathInstrumentEngine.MAX_RADIUS_PT,
+        )
+        val updated = instrument.copy(radiusPt = desiredRadius)
+        updateLocalMathOverlay(
+          mathInstrumentOverlay.copy(
+            activeInstrument = updated,
+            liveMeasurementLabel = "r ${String.format("%.1f", updated.radiusCm)} cm",
+          ),
+        )
+      }
+
+      MathHitZone.COMPASS_SWEEP_HANDLE -> {
+        val pointerDeg = MathInstrumentEngine.normalizeAngle(
+          Math.toDegrees(
+            atan2((py - instrument.centerYPt).toDouble(), (px - instrument.centerXPt).toDouble()),
+          ).toFloat(),
+        )
+        val stepDelta = MathInstrumentEngine.shortestSignedDeltaDeg(compassLastSweepAngleDeg, pointerDeg)
+        compassLastSweepAngleDeg = pointerDeg
+        val newSweep = (instrument.activeCompassArcSweepDeg + stepDelta).coerceIn(-360f, 360f)
+        val updated = instrument.copy(
+          armAngleDeg = pointerDeg,
+          activeCompassArcSweepDeg = newSweep,
+        )
+        val sweptAbs = abs(newSweep).roundToInt().coerceAtMost(360)
+        val label = if (sweptAbs >= MathInstrumentEngine.FULL_CIRCLE_SWEEP_THRESHOLD_DEG.roundToInt()) {
+          "360° Circle • r ${String.format("%.1f", updated.radiusCm)} cm"
+        } else {
+          "$sweptAbs° Arc • r ${String.format("%.1f", updated.radiusCm)} cm"
+        }
+        updateLocalMathOverlay(
+          mathInstrumentOverlay.copy(
+            activeInstrument = updated,
+            activeEdgeHighlightId = 0,
+            liveMeasurementLabel = label,
+          ),
+        )
+      }
+
+      MathHitZone.PROTRACTOR_ARM_HANDLE -> {
+        val local = MathInstrumentEngine.pageToLocal(instrument, px, py)
+        val rawDeg = Math.toDegrees(atan2((-local.y).toDouble(), local.x.toDouble())).toFloat()
+        val clampedDeg = rawDeg.coerceIn(0f, 180f)
+        val snappedDeg = if (instrument.angleSnappingEnabled) {
+          MathInstrumentEngine.snapAngleDegrees(
+            rawDeg = clampedDeg,
+            snappingEnabled = true,
+            snapStepDeg = 5f,
+            snapToleranceDeg = 2.2f,
+          ).coerceIn(0f, 180f)
+        } else {
+          clampedDeg
+        }
+        val updated = instrument.copy(armAngleDeg = snappedDeg)
+        updateLocalMathOverlay(
+          mathInstrumentOverlay.copy(
+            activeInstrument = updated,
+            activeEdgeHighlightId = 2,
+            liveMeasurementLabel = "${snappedDeg.roundToInt()}°",
+          ),
+        )
+      }
+
+      MathHitZone.NONE -> Unit
+    }
+  }
+
+  private fun finishMathInstrumentInteraction() {
+    val zone = activeMathHitZone
+    activeMathHitZone = MathHitZone.NONE
+    val instrument = mathInstrumentOverlay.activeInstrument ?: return
+
+    if (zone == MathHitZone.COMPASS_SWEEP_HANDLE && instrument.type == MathInstrumentType.COMPASS) {
+      val startDeg = instrument.activeCompassArcStartDeg
+      val sweepDeg = instrument.activeCompassArcSweepDeg
+      val clearedInstrument = instrument.copy(
+        activeCompassArcStartDeg = null,
+        activeCompassArcSweepDeg = 0f,
+      )
+      updateLocalMathOverlay(
+        mathInstrumentOverlay.copy(
+          activeInstrument = clearedInstrument,
+          activeEdgeHighlightId = null,
+          liveMeasurementLabel = null,
+        ),
+      )
+
+      if (startDeg != null && abs(sweepDeg) >= 4f) {
+        val before = pagePayload
+        val strokeTool = activeEditorToolAsStrokeTool()
+        val committed = MathInstrumentEngine.buildCompassCommittedGeometry(
+          centerXPt = instrument.centerXPt,
+          centerYPt = instrument.centerYPt,
+          radiusPt = instrument.radiusPt,
+          startAngleDeg = startDeg,
+          sweepAngleDeg = sweepDeg,
+          tool = strokeTool,
+          colorArgb = activeColorArgb,
+          strokeWidthPt = activeStrokeWidthPt,
+          zIndex = LassoEngine.maxZIndex(before) + 1,
+        )
+        val circle = committed.fullCircleShape
+        val arc = committed.arcStroke
+        if (circle != null) {
+          val after = before.copy(
+            shapes = before.shapes + circle,
+            updatedAtMs = System.currentTimeMillis(),
+          )
+          commitLocalMutation(before, after, "Compass circle")
+        } else if (arc != null) {
+          val after = before.copy(
+            strokes = before.strokes + arc,
+            updatedAtMs = System.currentTimeMillis(),
+          )
+          commitLocalMutation(before, after, "Compass arc")
+        }
+      }
+    } else {
+      updateLocalMathOverlay(
+        mathInstrumentOverlay.copy(
+          activeEdgeHighlightId = null,
+          liveMeasurementLabel = null,
+        ),
+      )
+    }
+  }
+
+  private fun updateLocalMathOverlay(updated: MathInstrumentOverlayState) {
+    mathInstrumentOverlay = updated
+    onMathInstrumentChanged?.invoke(updated)
+  }
+
+  private fun isMathEdgeSnapEligibleTool(): Boolean =
+    activeTool == EditorTool.PEN ||
+      activeTool == EditorTool.PENCIL ||
+      activeTool == EditorTool.HIGHLIGHTER
+
+  private fun isLockedMathEdgeStraight(): Boolean = when (lockedMathSnapInstrumentType) {
+    MathInstrumentType.RULER,
+    MathInstrumentType.TRIANGLE_45,
+    MathInstrumentType.TRIANGLE_30_60,
+    -> lockedMathSnapEdgeId != null
+    MathInstrumentType.PROTRACTOR -> lockedMathSnapEdgeId == 1 || lockedMathSnapEdgeId == 2
+    else -> false
+  }
+  // endregion
+
   // region Drawing & Shape Recognition
   private fun startDrawing(event: MotionEvent) {
     if (!selectionState.isEmpty) {
@@ -2056,12 +2348,45 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     removeCallbacks(holdToShapeRunnable)
     activePoints.clear()
     snappedPreviewShape = null
+    lockedMathSnapEdgeId = null
+    lockedMathSnapInstrumentType = null
+    mathSnapCumulativeAngleDeg = 0f
     activeStrokeStartMs = event.eventTime
     activePointerId = event.getPointerId(0)
     isDrawingStroke = true
 
-    val px = viewport.screenToPageX(event.x)
-    val py = viewport.screenToPageY(event.y)
+    var px = viewport.screenToPageX(event.x)
+    var py = viewport.screenToPageY(event.y)
+
+    // Snap drawing start to active Mathematical Instrument edge/arc when stylus touches along an edge
+    val instrument = mathInstrumentOverlay.activeInstrument
+    if (instrument != null && isMathEdgeSnapEligibleTool()) {
+      val tolerancePt = (18f / viewport.state.scale.coerceAtLeast(0.4f)).coerceIn(12f, 24f)
+      val snap = MathInstrumentEngine.snapDrawingPoint(
+        instrument = instrument,
+        pageX = px,
+        pageY = py,
+        lockedEdgeId = null,
+        snapTolerancePt = tolerancePt,
+      )
+      if (snap != null) {
+        px = snap.snappedX
+        py = snap.snappedY
+        lockedMathSnapEdgeId = snap.edgeId
+        lockedMathSnapInstrumentType = instrument.type
+        mathSnapStartX = px
+        mathSnapStartY = py
+        mathSnapStartAngleDeg = snap.angleDeg
+        mathSnapLastAngleDeg = snap.angleDeg
+        updateLocalMathOverlay(
+          mathInstrumentOverlay.copy(
+            activeEdgeHighlightId = snap.edgeId,
+            liveMeasurementLabel = if (isLockedMathEdgeStraight()) "0.0 cm" else "0°",
+          ),
+        )
+      }
+    }
+
     lastHoldAnchorX = px
     lastHoldAnchorY = py
     val tilt = event.getAxisValue(MotionEvent.AXIS_TILT, 0)
@@ -2073,24 +2398,70 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     val idx = event.findPointerIndex(activePointerId)
     if (idx < 0) return
 
+    val instrument = mathInstrumentOverlay.activeInstrument
+    val lockedEdge = lockedMathSnapEdgeId
+
+    fun mapDrawPoint(rawX: Float, rawY: Float): Pair<Float, Float> {
+      if (instrument != null && lockedEdge != null) {
+        val snap = MathInstrumentEngine.snapDrawingPoint(
+          instrument = instrument,
+          pageX = rawX,
+          pageY = rawY,
+          lockedEdgeId = lockedEdge,
+          snapTolerancePt = 1000f,
+        )
+        if (snap != null) {
+          if (!isLockedMathEdgeStraight()) {
+            val step = MathInstrumentEngine.shortestSignedDeltaDeg(mathSnapLastAngleDeg, snap.angleDeg)
+            mathSnapCumulativeAngleDeg += step
+            mathSnapLastAngleDeg = snap.angleDeg
+          }
+          return snap.snappedX to snap.snappedY
+        }
+      }
+      return rawX to rawY
+    }
+
     // Preserve every high-frequency historical sample
     for (h in 0 until event.historySize) {
-      val hx = viewport.screenToPageX(event.getHistoricalX(idx, h))
-      val hy = viewport.screenToPageY(event.getHistoricalY(idx, h))
+      val (hx, hy) = mapDrawPoint(
+        viewport.screenToPageX(event.getHistoricalX(idx, h)),
+        viewport.screenToPageY(event.getHistoricalY(idx, h)),
+      )
       val hp = event.getHistoricalPressure(idx, h).coerceIn(0.08f, 1f)
       val ht = event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, idx, h)
       val dt = (event.getHistoricalEventTime(h) - activeStrokeStartMs).coerceAtLeast(0L)
       appendRawSample(StrokePoint(hx, hy, hp, ht, dt))
     }
 
-    val px = viewport.screenToPageX(event.getX(idx))
-    val py = viewport.screenToPageY(event.getY(idx))
+    val (px, py) = mapDrawPoint(
+      viewport.screenToPageX(event.getX(idx)),
+      viewport.screenToPageY(event.getY(idx)),
+    )
     val p = event.getPressure(idx).coerceIn(0.08f, 1f)
     val tilt = event.getAxisValue(MotionEvent.AXIS_TILT, idx)
     val dt = (event.eventTime - activeStrokeStartMs).coerceAtLeast(0L)
     appendRawSample(StrokePoint(px, py, p, tilt, dt))
 
-    // Explicit shape drag preview
+    // Update live mathematical measurement badge while drawing along an instrument edge/arc
+    if (instrument != null && lockedEdge != null) {
+      val label = if (isLockedMathEdgeStraight()) {
+        val distCm = MathInstrumentEngine.measureDistanceCm(mathSnapStartX, mathSnapStartY, px, py)
+        "${String.format("%.1f", distCm)} cm"
+      } else {
+        "${abs(mathSnapCumulativeAngleDeg).roundToInt().coerceAtMost(360)}°"
+      }
+      if (mathInstrumentOverlay.liveMeasurementLabel != label) {
+        updateLocalMathOverlay(
+          mathInstrumentOverlay.copy(
+            activeEdgeHighlightId = lockedEdge,
+            liveMeasurementLabel = label,
+          ),
+        )
+      }
+    }
+
+    // Explicit shape drag preview (skip hold-to-shape when snapped to a math instrument edge!)
     val explicitType = if (activeTool == EditorTool.SHAPE) activeShapeMode.toExplicitShapeType() else null
     if (explicitType != null && activePoints.size >= 2) {
       val first = activePoints.first()
@@ -2105,7 +2476,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
         strokeWidthPt = activeStrokeWidthPt,
         zIndex = LassoEngine.maxZIndex(pagePayload) + 1,
       )
-    } else if (snappedPreviewShape == null) {
+    } else if (snappedPreviewShape == null && lockedEdge == null) {
       // Hold-to-snap timer reset if pointer moved significantly (prevents false triggers during handwriting)
       if (hypot(px - lastHoldAnchorX, py - lastHoldAnchorY) > 6f) {
         lastHoldAnchorX = px
@@ -2136,6 +2507,19 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     removeCallbacks(holdToShapeRunnable)
     isDrawingStroke = false
     activePointerId = MotionEvent.INVALID_POINTER_ID
+
+    val wasMathSnapped = lockedMathSnapEdgeId != null
+    val wasStraightMathEdge = isLockedMathEdgeStraight()
+    lockedMathSnapEdgeId = null
+    lockedMathSnapInstrumentType = null
+    if (wasMathSnapped && (mathInstrumentOverlay.activeEdgeHighlightId != null || mathInstrumentOverlay.liveMeasurementLabel != null)) {
+      updateLocalMathOverlay(
+        mathInstrumentOverlay.copy(
+          activeEdgeHighlightId = null,
+          liveMeasurementLabel = null,
+        ),
+      )
+    }
 
     if (activePoints.isEmpty()) {
       snappedPreviewShape = null
@@ -2169,8 +2553,8 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       return
     }
 
-    // 2. Check optional Writing Gestures when writing with Pen
-    if (activeTool == EditorTool.PEN) {
+    // 2. Check optional Writing Gestures when writing freely with Pen (never on math-snapped strokes)
+    if (activeTool == EditorTool.PEN && !wasMathSnapped) {
       when (
         val gesture = WritingGestureDetector.detect(
           candidatePoints = activePoints,
@@ -2202,11 +2586,30 @@ class GreatnotesCanvasView(context: Context) : View(context) {
 
     // 3. Finalize InkStroke (Pen / Pencil / Highlighter)
     val strokeTool = activeEditorToolAsStrokeTool()
-    val processedPoints = if (strokeTool == StrokeToolType.HIGHLIGHTER && straightLineHighlighter && activePoints.size >= 2) {
-      listOf(activePoints.first(), activePoints.last())
-    } else {
-      val smoothed = StrokeGeometry.smoothPoints(activePoints, strokeSmoothing)
-      StrokeGeometry.compressStrokePoints(smoothed, tolerancePt = 0.18f)
+    val processedPoints = when {
+      wasStraightMathEdge && activePoints.size >= 2 -> {
+        // Produce an exact crisp straight line segment densely enough for partial erasing
+        val start = activePoints.first()
+        val end = activePoints.last()
+        val segLen = hypot(end.x - start.x, end.y - start.y)
+        val steps = max(4, (segLen / 5f).roundToInt().coerceAtMost(120))
+        (0..steps).map { i ->
+          val t = i.toFloat() / steps.toFloat()
+          StrokePoint(
+            x = start.x + (end.x - start.x) * t,
+            y = start.y + (end.y - start.y) * t,
+            pressure = ((start.pressure + end.pressure) * 0.5f).coerceIn(0.45f, 0.9f),
+            dtMs = (end.dtMs * t).toLong(),
+          )
+        }
+      }
+      strokeTool == StrokeToolType.HIGHLIGHTER && straightLineHighlighter && activePoints.size >= 2 -> {
+        listOf(activePoints.first(), activePoints.last())
+      }
+      else -> {
+        val smoothed = StrokeGeometry.smoothPoints(activePoints, strokeSmoothing)
+        StrokeGeometry.compressStrokePoints(smoothed, tolerancePt = 0.18f)
+      }
     }
 
     val stroke = InkStroke(
@@ -2217,6 +2620,7 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       alpha = if (strokeTool == StrokeToolType.HIGHLIGHTER) 0.34f else 1f,
       zIndex = LassoEngine.maxZIndex(before) + 1,
       points = processedPoints,
+      isShapeSegment = wasMathSnapped,
     )
     activePoints.clear()
     snappedPreviewShape = null
@@ -2225,7 +2629,11 @@ class GreatnotesCanvasView(context: Context) : View(context) {
       strokes = before.strokes + stroke,
       updatedAtMs = System.currentTimeMillis(),
     )
-    commitLocalMutation(before, after, "Add ${strokeTool.name.lowercase()} stroke")
+    commitLocalMutation(
+      before,
+      after,
+      if (wasMathSnapped) "Draw guided geometry" else "Add ${strokeTool.name.lowercase()} stroke",
+    )
   }
   // endregion
 
@@ -2457,6 +2865,21 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     removeCallbacks(holdToShapeRunnable)
     isDrawingStroke = false
     isDrawingTape = false
+    if (activeMathHitZone != MathHitZone.NONE || lockedMathSnapEdgeId != null) {
+      activeMathHitZone = MathHitZone.NONE
+      lockedMathSnapEdgeId = null
+      lockedMathSnapInstrumentType = null
+      mathInstrumentOverlay.activeInstrument?.let { active ->
+        val cleaned = active.copy(activeCompassArcStartDeg = null, activeCompassArcSweepDeg = 0f)
+        updateLocalMathOverlay(
+          mathInstrumentOverlay.copy(
+            activeInstrument = cleaned,
+            activeEdgeHighlightId = null,
+            liveMeasurementLabel = null,
+          ),
+        )
+      }
+    }
     if (isLaserActive || laserOverlay.isActivelyWriting || laserOverlay.pointerDot != null) {
       val now = System.currentTimeMillis()
       isLaserActive = false
@@ -2804,6 +3227,14 @@ class GreatnotesCanvasView(context: Context) : View(context) {
         canvas.drawCircle(eraserCursorX, eraserCursorY, eraserRadiusPt, eraserCursorFillPaint)
         canvas.drawCircle(eraserCursorX, eraserCursorY, eraserRadiusPt, eraserCursorPaint)
       }
+      if (mathInstrumentOverlay.isActive) {
+        MathInstrumentRenderer.drawOverlay(
+          canvas = canvas,
+          overlay = mathInstrumentOverlay,
+          viewportScale = vp.scale,
+          showInteractiveHandles = true,
+        )
+      }
       drawLaserOverlay(canvas, vp.scale)
 
       canvas.restore()
@@ -2916,6 +3347,14 @@ class GreatnotesCanvasView(context: Context) : View(context) {
     if (isErasing) {
       canvas.drawCircle(eraserCursorX, eraserCursorY, eraserRadiusPt, eraserCursorFillPaint)
       canvas.drawCircle(eraserCursorX, eraserCursorY, eraserRadiusPt, eraserCursorPaint)
+    }
+    if (mathInstrumentOverlay.isActive) {
+      MathInstrumentRenderer.drawOverlay(
+        canvas = canvas,
+        overlay = mathInstrumentOverlay,
+        viewportScale = vp.scale,
+        showInteractiveHandles = true,
+      )
     }
     drawLaserOverlay(canvas, vp.scale)
 

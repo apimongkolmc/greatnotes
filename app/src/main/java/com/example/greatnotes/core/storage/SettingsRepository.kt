@@ -10,6 +10,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.greatnotes.core.handwriting.LaserPointerMode
+import com.example.greatnotes.core.handwriting.SharedCustomColorPaletteEngine
+import com.example.greatnotes.core.handwriting.ToolColorPresets
 import com.example.greatnotes.core.model.ExternalDisplayMode
 import com.example.greatnotes.core.model.PageNavigationDirection
 import com.example.greatnotes.core.model.PageOrientation
@@ -54,13 +56,28 @@ data class GreatnotesSettings(
   val pageNavigationDirection: PageNavigationDirection = PageNavigationDirection.HORIZONTAL,
   val laserFadeDurationMs: Long = 1200L,
   val laserColorArgb: Long = 0xFFEF4444L,
+  val writableLaserColorArgb: Long = 0xFFEF4444L,
   val laserPointerMode: LaserPointerMode = LaserPointerMode.POINTER,
+  val sharedCustomColors: List<Long> = emptyList(),
+  val penColorArgb: Long = ToolColorPresets.penColors[0],
+  val pencilColorArgb: Long = 0xFF3A4150L,
+  val highlighterColorArgb: Long = ToolColorPresets.highlighterColors[0],
+  val shapeColorArgb: Long = ToolColorPresets.penColors[1],
+  val tapeColorArgb: Long = ToolColorPresets.tapeColors[0],
   val externalDisplayMode: ExternalDisplayMode = ExternalDisplayMode.DEFAULT,
   val castViewLockScreenEnabled: Boolean = false,
   val horizontalCastingEnabled: Boolean = false,
   val castPrivacyModeEnabled: Boolean = false,
   val castPrivacyBackgroundPreset: PrivacyScreenBackgroundPreset = PrivacyScreenBackgroundPreset.BLACK,
-)
+  val castShowWritingTools: Boolean = true,
+) {
+  /** Active laser color based on whether Classic Pointer or Writable Laser mode is selected. */
+  val activeLaserColorArgb: Long
+    get() = when (laserPointerMode) {
+      LaserPointerMode.POINTER -> laserColorArgb
+      LaserPointerMode.WRITABLE -> writableLaserColorArgb
+    }
+}
 
 class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
@@ -91,12 +108,20 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     val PAGE_NAVIGATION_DIRECTION = stringPreferencesKey("page_navigation_direction")
     val LASER_FADE_DURATION_MS = longPreferencesKey("laser_fade_duration_ms")
     val LASER_COLOR_ARGB = longPreferencesKey("laser_color_argb")
+    val WRITABLE_LASER_COLOR_ARGB = longPreferencesKey("writable_laser_color_argb")
     val LASER_POINTER_MODE = stringPreferencesKey("laser_pointer_mode")
+    val SHARED_CUSTOM_COLORS = stringPreferencesKey("shared_custom_tool_colors")
+    val PEN_COLOR_ARGB = longPreferencesKey("pen_color_argb")
+    val PENCIL_COLOR_ARGB = longPreferencesKey("pencil_color_argb")
+    val HIGHLIGHTER_COLOR_ARGB = longPreferencesKey("highlighter_color_argb")
+    val SHAPE_COLOR_ARGB = longPreferencesKey("shape_color_argb")
+    val TAPE_COLOR_ARGB = longPreferencesKey("tape_color_argb")
     val EXTERNAL_DISPLAY_MODE = stringPreferencesKey("external_display_mode")
     val CAST_VIEW_LOCK_SCREEN = booleanPreferencesKey("cast_view_lock_screen_enabled")
     val HORIZONTAL_CASTING = booleanPreferencesKey("horizontal_casting_enabled")
     val CAST_PRIVACY_MODE = booleanPreferencesKey("cast_privacy_mode_enabled")
     val CAST_PRIVACY_BACKGROUND_PRESET = stringPreferencesKey("cast_privacy_background_preset")
+    val CAST_SHOW_WRITING_TOOLS = booleanPreferencesKey("cast_show_writing_tools")
   }
 
   val settings: Flow<GreatnotesSettings> = dataStore.data.map { prefs ->
@@ -139,7 +164,15 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
       } ?: PageNavigationDirection.HORIZONTAL,
       laserFadeDurationMs = (prefs[Keys.LASER_FADE_DURATION_MS] ?: 1200L).coerceIn(400L, 3500L),
       laserColorArgb = prefs[Keys.LASER_COLOR_ARGB] ?: 0xFFEF4444L,
+      writableLaserColorArgb = prefs[Keys.WRITABLE_LASER_COLOR_ARGB]
+        ?: (prefs[Keys.LASER_COLOR_ARGB] ?: 0xFFEF4444L),
       laserPointerMode = LaserPointerMode.fromStoredName(prefs[Keys.LASER_POINTER_MODE]),
+      sharedCustomColors = SharedCustomColorPaletteEngine.deserializeColors(prefs[Keys.SHARED_CUSTOM_COLORS]),
+      penColorArgb = prefs[Keys.PEN_COLOR_ARGB] ?: ToolColorPresets.penColors[0],
+      pencilColorArgb = prefs[Keys.PENCIL_COLOR_ARGB] ?: 0xFF3A4150L,
+      highlighterColorArgb = prefs[Keys.HIGHLIGHTER_COLOR_ARGB] ?: ToolColorPresets.highlighterColors[0],
+      shapeColorArgb = prefs[Keys.SHAPE_COLOR_ARGB] ?: ToolColorPresets.penColors[1],
+      tapeColorArgb = prefs[Keys.TAPE_COLOR_ARGB] ?: ToolColorPresets.tapeColors[0],
       externalDisplayMode = ExternalDisplayMode.fromStoredName(prefs[Keys.EXTERNAL_DISPLAY_MODE]),
       castViewLockScreenEnabled = prefs[Keys.CAST_VIEW_LOCK_SCREEN] ?: false,
       horizontalCastingEnabled = prefs[Keys.HORIZONTAL_CASTING] ?: false,
@@ -147,6 +180,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
       castPrivacyBackgroundPreset = PrivacyScreenBackgroundPreset.fromStoredName(
         prefs[Keys.CAST_PRIVACY_BACKGROUND_PRESET],
       ),
+      castShowWritingTools = prefs[Keys.CAST_SHOW_WRITING_TOOLS] ?: true,
     )
   }
 
@@ -235,11 +269,51 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
   }
 
   suspend fun setLaserColorArgb(colorArgb: Long) {
-    dataStore.edit { it[Keys.LASER_COLOR_ARGB] = colorArgb }
+    dataStore.edit { it[Keys.LASER_COLOR_ARGB] = SharedCustomColorPaletteEngine.normalizeOpaqueColor(colorArgb) }
+  }
+
+  suspend fun setWritableLaserColorArgb(colorArgb: Long) {
+    dataStore.edit { it[Keys.WRITABLE_LASER_COLOR_ARGB] = SharedCustomColorPaletteEngine.normalizeOpaqueColor(colorArgb) }
   }
 
   suspend fun setLaserPointerMode(mode: LaserPointerMode) {
     dataStore.edit { it[Keys.LASER_POINTER_MODE] = mode.name }
+  }
+
+  suspend fun addSharedCustomColor(colorArgb: Long) {
+    dataStore.edit { prefs ->
+      val current = SharedCustomColorPaletteEngine.deserializeColors(prefs[Keys.SHARED_CUSTOM_COLORS])
+      val updated = SharedCustomColorPaletteEngine.addCustomColor(current, colorArgb)
+      prefs[Keys.SHARED_CUSTOM_COLORS] = SharedCustomColorPaletteEngine.serializeColors(updated)
+    }
+  }
+
+  suspend fun removeSharedCustomColor(colorArgb: Long) {
+    dataStore.edit { prefs ->
+      val current = SharedCustomColorPaletteEngine.deserializeColors(prefs[Keys.SHARED_CUSTOM_COLORS])
+      val updated = SharedCustomColorPaletteEngine.removeCustomColor(current, colorArgb)
+      prefs[Keys.SHARED_CUSTOM_COLORS] = SharedCustomColorPaletteEngine.serializeColors(updated)
+    }
+  }
+
+  suspend fun setPenColorArgb(colorArgb: Long) {
+    dataStore.edit { it[Keys.PEN_COLOR_ARGB] = SharedCustomColorPaletteEngine.normalizeOpaqueColor(colorArgb) }
+  }
+
+  suspend fun setPencilColorArgb(colorArgb: Long) {
+    dataStore.edit { it[Keys.PENCIL_COLOR_ARGB] = SharedCustomColorPaletteEngine.normalizeOpaqueColor(colorArgb) }
+  }
+
+  suspend fun setHighlighterColorArgb(colorArgb: Long) {
+    dataStore.edit { it[Keys.HIGHLIGHTER_COLOR_ARGB] = SharedCustomColorPaletteEngine.normalizeOpaqueColor(colorArgb) }
+  }
+
+  suspend fun setShapeColorArgb(colorArgb: Long) {
+    dataStore.edit { it[Keys.SHAPE_COLOR_ARGB] = SharedCustomColorPaletteEngine.normalizeOpaqueColor(colorArgb) }
+  }
+
+  suspend fun setTapeColorArgb(colorArgb: Long) {
+    dataStore.edit { it[Keys.TAPE_COLOR_ARGB] = SharedCustomColorPaletteEngine.normalizeOpaqueColor(colorArgb) }
   }
 
   suspend fun setExternalDisplayMode(mode: ExternalDisplayMode) {
@@ -260,5 +334,9 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
   suspend fun setCastPrivacyBackgroundPreset(preset: PrivacyScreenBackgroundPreset) {
     dataStore.edit { it[Keys.CAST_PRIVACY_BACKGROUND_PRESET] = preset.name }
+  }
+
+  suspend fun setCastShowWritingTools(show: Boolean) {
+    dataStore.edit { it[Keys.CAST_SHOW_WRITING_TOOLS] = show }
   }
 }
